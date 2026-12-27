@@ -11,7 +11,7 @@ Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device reposi
 原生 EL1 4KB 内核运行 macOS 27.3 的设备仓库。它与联想 Yoga Slim 7x（X1E-78-100）是同一颗
 hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd16 仓库。
 
-> **左侧中间 USB-C 直连硬盘盒实验**。旧介质能启动 UniXNU，本版本能否进入 XNU 和读根镜像仍待实机验证。
+> **左侧中间 USB-C 直连硬盘盒实验**。`b16de6b` 已进入 XNU，失败于设备分址。复位重试和根镜像读取还需实机验证。
 > 旧版 `v0.1.0-stage1` 仍使用 Yoga 控制器地址。请勿用旧版工件判断本次修改是否生效。
 
 ## Hardware target
@@ -99,6 +99,19 @@ UEFI:NTFS 在旧分区查找 `efi\boot\bootaa64.efi` 返回 `[14] Not Found`。�
 Windows 的同一台机器上，`pnputil /enum-devices /connected /class USB /properties /resources`
 和筛选 `USB\VID_152D&PID_0583` 的位置属性可核对 URS1/USB1、QCOM0C8C、0x0A800000、根端口 2。
 该桥在先前 USB-A 观察中有 BOT 备用设置 0 和 UAS 备用设置 1。
+
+机主在 2026-12-28 的录像 018 和照片 019–023 记录了 `b16de6b` 在原生 ESP 上的启动。
+约 00:10 见 USB-C 菜单，00:26 见 `SourceStorage.cpp:99`。照片 020 和 022 可读到
+`0x0a800000 init=4 step=2 port=2 speed=5 id=0000:0000 sectors=0`，端口 2 的 PORTSC
+在控制器初始化前为 `024002c0`，随后为 `00001603`，`resets=0 cmd=10 cc=1 fail=4`。
+按当时的驱动代码，分址命令返回 USB 事务错误，后续释放槽位成功。尚未读出设备描述符或根镜像。
+跳过端口复位是否造成这次错误仍需验证。
+
+本轮限定直连端口 2 先热复位，等待链路稳定后再分址。仅在分址返回错误码 4 且成功释放槽位后
+重试，最多发三次分址命令。按次序记录热复位、温复位、热复位及每次分址结果。
+`Dell ENUM` 的 `addrCC` 为 1 表示分址成功，为 0 表示未取到完成码，须结合 `tries`、
+`Dell RESET` 中复位后和分址后的两次端口值与 `Dell BOT` 判断。参见
+[xHCI 规范第 4.6.5 节](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf)。
 
 此分支只给该外置硬盘盒使用。接在左侧中间 USB-C，不接 HUB，靠屏幕的接口留给电源。
 用 GPT、2 GiB FAT32 ESP 和 exFAT 数据分区。将 AA64 入口、`EFI/UniXNU/unixnu.toml`

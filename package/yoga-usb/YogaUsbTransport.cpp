@@ -104,6 +104,10 @@ static void dellBoxReport()
     printf("Dell PORTSC: before=%08x/%08x/%08x/%08x after=%08x/%08x/%08x/%08x resets=%u\n",
            s.before[0], s.before[1], s.before[2], s.before[3],
            s.after[0], s.after[1], s.after[2], s.after[3], s.reset_mask);
+    printf("Dell ENUM: connect=%08x tries=%u addrCC=%u/%u/%u\n",
+           s.ss_connect, s.ss_attempts, s.ss_address[0], s.ss_address[1], s.ss_address[2]);
+    printf("Dell RESET: hot=%08x/%08x warm=%08x/%08x hot=%08x/%08x\n",
+           s.ss_reset[0], s.ss_status[0], s.ss_reset[1], s.ss_status[1], s.ss_reset[2], s.ss_status[2]);
     printf("Dell BOT: cmd=%u cc=%u fail=%u event=%u sense=%02x/%02x/%02x\n",
            s.last_cmd, s.last_code, s.failed_code, s.last_completion,
            storage.sense_key, storage.asc, storage.ascq);
@@ -184,6 +188,8 @@ bool yogaUsbStart(const char **reason)
         if (storage.step == 2) {
             *reason = storage.device.port ? "Dell USB-C xHCI device addressing failed"
                                           : "Dell USB-C no ready root port";
+            if (!storage.device.port && storage.controller.stats.ss_connect)
+                *reason = "Dell USB-C port reset or link failed";
         } else {
             *reason = "Dell USB-C xHCI or USB mass storage initialization failed";
         }

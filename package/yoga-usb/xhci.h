@@ -29,6 +29,7 @@ extern "C" {
 
 /* Completion codes worth naming. */
 #define XHCI_SUCCESS 1
+#define XHCI_USB_TRANSACTION_ERROR 4
 #define XHCI_SHORT_PACKET 13
 
 struct xhci_ring {
@@ -48,6 +49,7 @@ struct xhci_stats {
     uint64_t rx_bytes, tx_bytes, port_changes, stalls;
     uint32_t last_completion, last_port, init_step;
     uint32_t before[4], after[4], last_cmd, last_code, failed_code, reset_mask;
+    uint32_t ss_connect, ss_attempts, ss_reset[3], ss_address[3], ss_status[3];
 };
 
 /* An event pulled off the ring that the current waiter did not ask for. */
@@ -86,8 +88,8 @@ int xhci_poll(struct xhci *x, struct xhci_event *event);
 
 /* Wait for a connected port, reset it, and return its number (0 = none). */
 uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms);
-/* Select exactly one detected root port. Zero keeps automatic discovery. */
-uint32_t xhci_wait_target(struct xhci *x, uint32_t port, uint32_t timeout_ms);
+/* Enumerate only the specified direct SuperSpeed root port after firmware handoff. */
+int xhci_enumerate_ss(struct xhci *x, struct xhci_device *d, uint32_t port, uint32_t timeout_ms);
 uint32_t xhci_portsc(struct xhci *x, uint32_t port);
 
 /* Enable a slot, build the contexts, and address the device on `port`. */

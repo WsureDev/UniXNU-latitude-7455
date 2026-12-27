@@ -123,8 +123,7 @@ int yoga_usb_msc_start(struct yoga_usb_msc *m, uintptr_t mmio, uint8_t *dma,
     if (!m->command || !m->status || !m->buffer) goto fail;
     m->step = 2;
     /* URS1/USB1 port 2, direct SuperSpeed bridge. Do not probe the dock. */
-    const uint32_t port = xhci_wait_target(&m->controller, 2, 3500);
-    if (!port || xhci_address_device(&m->controller, &m->device, port)) goto fail;
+    if (xhci_enumerate_ss(&m->controller, &m->device, 2, 3500)) goto fail;
     {
         /* The owner's 152d:0583 bridge presents BOT on alternate 0 and UAS
          * on alternate 1. Leave it on the default interface. */

@@ -26,6 +26,8 @@
 #define P_CCS (1u << 0)
 #define P_PED (1u << 1)
 #define P_PR (1u << 4)
+#define P_PLS (15u << 5)
+#define P_OCA (1u << 3)
 #define P_PP (1u << 9)
 #define P_CSC (1u << 17)
 #define P_PEC (1u << 18)
@@ -38,7 +40,7 @@
 #define PORTSC_CHANGE (P_CSC | P_PEC | P_WRC | P_OCC | P_PRC | P_PLC | P_CEC)
 /* PED is write-1-to-disable and the change bits are write-1-to-clear, so every
  * read-modify-write of PORTSC has to mask all of them out. */
-#define PORTSC_RW (~(P_PED | P_PR | P_WPR | PORTSC_CHANGE))
+#define PORTSC_RW (P_PP | (3u << 14) | (7u << 25)) /* power, indicator, wake */
 
 #define TRB_NORMAL 1
 #define TRB_SETUP 2
@@ -48,6 +50,7 @@
 #define TRB_ENABLE_SLOT 9
 #define TRB_DISABLE_SLOT 10
 #define TRB_ADDRESS_DEVICE 11
+#define ADDRESS_RETRY (-5) /* CC 4 with confirmed slot release */
 #define TRB_CONFIGURE_ENDPOINT 12
 #define TRB_TRANSFER_EVENT 32
 #define TRB_COMMAND_COMPLETION 33
@@ -365,13 +368,13 @@ static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t co
     while (xhci_now_us() < deadline) {
         const uint32_t status = xhci_portsc(x, port);
         const uint32_t ready = complete | P_CCS | P_PED;
-        if ((status & (reset | ready)) == ready) return 1;
+        if ((status & (P_PR | P_WPR | ready)) == ready) return 1;
         xhci_delay_us(1000);
     }
     return 0;
 }
 
-static uint32_t wait_target(struct xhci *x, uint32_t target, uint32_t timeout_ms)
+static uint32_t find_port(struct xhci *x, uint32_t target, uint32_t timeout_ms)
 {
     if (target > x->max_ports) return 0;
     const uint32_t first = target ? target : 1;
@@ -396,33 +399,26 @@ static uint32_t wait_target(struct xhci *x, uint32_t target, uint32_t timeout_ms
         if (port) break;
         xhci_delay_us(1000);
     } while (xhci_now_us() < deadline);
-    if (!port) return 0;
+    return port;
+}
 
+uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
+{
+    struct xhci_event event;
+    const uint32_t port = find_port(x, 0, timeout_ms);
+    if (!port) return 0;
     const uint32_t status = xhci_portsc(x, port);
     const int superspeed = ((status >> 10) & 15) >= 4;
     /* Snapintosh's right-port path can address a SuperSpeed link in U0
      * immediately after HCRST. An extra hot reset can drop that link. */
     const int ready = superspeed && (status & P_PED) && !(status & (15u << 5));
     if (!ready && !reset_port(x, port, P_PR, P_PRC) &&
-        (!(superspeed || (!target && port >= 2)) || !reset_port(x, port, P_WPR, P_WRC))) return 0;
+        (!(superspeed || port >= 2) || !reset_port(x, port, P_WPR, P_WRC))) return 0;
     portsc_write(x, port, PORTSC_CHANGE);
     while (xhci_poll(x, &event)) defer(x, &event);
     if (!(xhci_portsc(x, port) & P_PED)) return 0;
     if (!ready) xhci_delay_us(50 * 1000);
     return port;
-}
-
-uint32_t xhci_wait_target(struct xhci *x, uint32_t target, uint32_t timeout_ms)
-{
-    const uint32_t port = wait_target(x, target, timeout_ms);
-    for (uint32_t p = 1; p <= x->max_ports && p <= 4; ++p)
-        x->stats.after[p - 1] = xhci_portsc(x, p);
-    return port;
-}
-
-uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
-{
-    return xhci_wait_target(x, 0, timeout_ms);
 }
 
 /* Input contexts are shifted by one: the input control context sits at 0, so
@@ -474,13 +470,81 @@ int xhci_address_device(struct xhci *x, struct xhci_device *d, uint32_t port)
     x->dcbaa[d->slot] = dma_address(x, d->device_context);
     barrier();
 
-    if (command(x, dma_address(x, d->input_context),
-                (TRB_ADDRESS_DEVICE << 10) | (d->slot << 24), &event, 2000)) {
-        command(x, 0, (TRB_DISABLE_SLOT << 10) | (d->slot << 24), &event, 1000);
+    const int rc = command(x, dma_address(x, d->input_context),
+                           (TRB_ADDRESS_DEVICE << 10) | (d->slot << 24), &event, 2000);
+    if (x->stats.ss_attempts && x->stats.ss_attempts <= 3)
+        x->stats.ss_address[x->stats.ss_attempts - 1] = x->stats.last_code;
+    if (rc) {
+        /* A timeout leaves command ownership unknown. Do not enqueue another
+         * command or reuse this slot. The caller stops the controller. */
+        if (rc == -1) return -4;
+        const int retry = event.code == XHCI_USB_TRANSACTION_ERROR;
+        if (command(x, 0, (TRB_DISABLE_SLOT << 10) | (d->slot << 24), &event, 1000))
+            return -4;
+        x->dcbaa[d->slot] = 0;
+        barrier();
         d->slot = 0;
-        return -4;
+        return retry ? ADDRESS_RETRY : -4;
     }
     return 0;
+}
+
+static int ss_ready(uint32_t status)
+{
+    const uint32_t speed = (status >> 10) & 15;
+    const uint32_t mask = P_CCS | P_PED | P_PP | P_OCA | P_PR | P_WPR | P_PLS;
+    return (speed == 4 || speed == 5) && (status & mask) == (P_CCS | P_PED | P_PP);
+}
+
+/* The Dell firmware has just used this bridge to load the kernel. HCRST
+ * resets the host. Even if the link comes back in U0, reset the port before
+ * SET_ADDRESS. Keep the old automatic port selection path independent. */
+int xhci_enumerate_ss(struct xhci *x, struct xhci_device *d, uint32_t port, uint32_t timeout_ms)
+{
+    struct xhci_stats *s = &x->stats;
+    struct xhci_event event;
+    int result = -1;
+    if (!port || port > x->max_ports) return -1;
+    if (!find_port(x, port, timeout_ms)) goto done;
+    s->ss_connect = xhci_portsc(x, port);
+    xhci_delay_us(100000);
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint32_t state = xhci_portsc(x, port);
+        const uint32_t speed = (state >> 10) & 15;
+        if ((state & (P_CCS | P_PP | P_OCA | P_PR | P_WPR)) != (P_CCS | P_PP) ||
+            (speed != 4 && speed != 5)) break;
+        s->ss_attempts = i + 1;
+        const int warm = i == 1;
+        const int reset = reset_port(x, port, warm ? P_WPR : P_PR, warm ? P_WRC : P_PRC);
+        s->ss_reset[i] = xhci_portsc(x, port);
+        if (!reset) {
+            /* Only try a warm reset on a still connected, idle port. */
+            if (!i) continue;
+            break;
+        }
+        portsc_write(x, port, PORTSC_CHANGE);
+        xhci_delay_us(i ? 200000 : 100000);
+        while (xhci_poll(x, &event)) defer(x, &event);
+        const uint32_t ready = xhci_portsc(x, port);
+        s->ss_status[i] = ready;
+        if (!ss_ready(ready) || (ready & (P_CSC | P_CEC))) break;
+        const int rc = xhci_address_device(x, d, port);
+        s->ss_status[i] = xhci_portsc(x, port);
+        if (!rc) {
+            xhci_delay_us(10000);
+            const uint32_t current = xhci_portsc(x, port);
+            if (ss_ready(current) && !(current & (P_CSC | P_CEC)) &&
+                ((current >> 10) & 15) == d->speed) result = 0;
+            break;
+        }
+        /* xHCI 4.6.5. Retry only a completed USB transaction error after
+         * successful Disable Slot. Each attempt gets fresh DMA contexts. */
+        if (rc != ADDRESS_RETRY || (s->ss_status[i] & P_CSC)) break;
+    }
+done:
+    for (uint32_t p = 1; p <= x->max_ports && p <= 4; ++p)
+        s->after[p - 1] = xhci_portsc(x, p);
+    return result;
 }
 
 int xhci_configure_endpoints(struct xhci *x, struct xhci_device *d, const uint32_t *dci,
