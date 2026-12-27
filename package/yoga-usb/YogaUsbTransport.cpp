@@ -15,7 +15,9 @@ extern "C" void yoga_gpu_power_report(void);
 extern "C" void yoga_gpu_cx_probe(void);
 
 namespace {
-constexpr IOPhysicalAddress kRightXhciBase = 0x0a000000;
+// Latitude 7455 USB-A: ACPI QCOM0D08, usb_mp in hamoa.dtsi.
+// Do not reset unrelated controllers while looking for the root device.
+constexpr IOPhysicalAddress kRightXhciBase = 0x0a400000;
 constexpr IOByteCount kRightXhciBytes = 0x8000;
 constexpr IOByteCount kArenaBytes = 1024 * 1024;
 constexpr uint32_t kSectorsPerBlock = 4096 / YOGA_USB_SECTOR_BYTES;
@@ -105,37 +107,47 @@ bool yogaUsbStart(const char **reason)
         return false;
     }
     endSector = firstSector + sectors;
+    printf("Dell USB-A: xHCI base=0x%08x\n", static_cast<unsigned>(kRightXhciBase));
     IODeviceMemory *mmio = IODeviceMemory::withRange(kRightXhciBase, kRightXhciBytes);
     if (mmio) {
         registers = mmio->map(kIOMapAnywhere | kIOMapInhibitCache);
         mmio->release();
     }
     if (!registers) {
-        *reason = "Yoga right xHCI MMIO map failed";
+        *reason = "Dell USB-A xHCI MMIO map failed";
         return false;
     }
 
-    // The firmware leaves this controller's DMA domain available across EBS.
+    // The inherited path assumes the DMA domain remains usable after EBS.
     // Keep one coherent physical arena pinned for the lifetime of the driver.
     arena = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
         static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
         static_cast<IOOptionBits>(kIOMapInhibitCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone),
         kArenaBytes, YOGA_USB_READ_BYTES);
     if (!arena || arena->prepare() != kIOReturnSuccess) {
-        *reason = "Yoga right xHCI DMA allocation failed";
+        *reason = "Dell USB-A xHCI DMA allocation failed";
         return false;
     }
     IOByteCount contiguous = 0;
     const uint64_t bus = arena->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
     ioLock = IOLockAlloc();
     if (!bus || bus % YOGA_USB_READ_BYTES || contiguous < kArenaBytes || !ioLock) {
-        *reason = "Yoga right xHCI DMA arena is not contiguous and aligned";
+        *reason = "Dell USB-A xHCI DMA arena is not contiguous and aligned";
         return false;
     }
     auto *memory = static_cast<uint8_t *>(arena->getBytesNoCopy());
     if (yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes)) {
         printf("Yoga USB: xHCI init step %u, storage step %u\n", storage.controller.stats.init_step, storage.step);
-        *reason = "Yoga right xHCI or USB mass storage initialization failed";
+        printf("Dell USB-A: base=0x%08x port=%u speed=%u\n", static_cast<unsigned>(kRightXhciBase),
+               storage.device.port, storage.device.speed);
+        // msc_start clears device first. address_device records a nonzero
+        // port before the first command, including when that command fails.
+        if (storage.step == 2) {
+            *reason = storage.device.port ? "Dell USB-A xHCI device addressing failed"
+                                          : "Dell USB-A no ready root port";
+        } else {
+            *reason = "Dell USB-A xHCI or USB mass storage initialization failed";
+        }
         return false;
     }
     if (endSector > storage.sectors) {
@@ -146,8 +158,8 @@ bool yogaUsbStart(const char **reason)
     printf("Yoga USB: port speed ID=%u cache KiB=%u burst_out=%u burst_in=%u\n", storage.device.speed,
            readCache.data ? 4u * YogaReadCache::slots : 0u, storage.burst[0], storage.burst[1]);
     storageReady = true;
-    printf("Yoga USB: right xHCI ready, %u sectors, root [%llu, %llu)\n",
-           storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
+    printf("Dell USB-A: xHCI ready, port=%u, %u sectors, root [%llu, %llu)\n",
+           storage.device.port, storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
     return true;
 }

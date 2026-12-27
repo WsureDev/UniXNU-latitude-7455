@@ -11,10 +11,8 @@ Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device reposi
 原生 EL1 4KB 内核运行 macOS 27.3 的设备仓库。它与联想 Yoga Slim 7x（X1E-78-100）是同一颗
 hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd16 仓库。
 
-> **当前状态：仓库由 Linux 公开源码推导构建，机主暂时没有实机，全部 area 处于 `planned`。**
-> GitHub Actions 全流程编译已经打通（内核 → 预链接 → UniXNU.efi/DarwinBoot.efi → GPU addon →
-> 可部署的 USB ESP 包）。**下一步唯一缺的就是真机信息**——如果你有一台 Latitude 7455，
-> 请看下面的「设备信息采集指南」，你贡献的一份固件/日志就能推进一整个阶段。
+> **USB-A 测试分支**。Latitude 7455 已有 XNU 控制台输出。本次改动尚待构建和实机验证。
+> 旧版 `v0.1.0-stage1` 仍使用 Yoga 控制器地址。请勿用旧版工件判断本次修改是否生效。
 
 ## Hardware target
 
@@ -64,7 +62,7 @@ Board facts 的出处：主线 Linux
 | 能力 | 现在 | 说明 |
 | --- | --- | --- |
 | 外置 USB 引导试验（看 UniXNU 菜单、看内核日志） | ✅ 可以 | 从 [Releases](https://github.com/haol666/UniXNU-latitude-7455/releases) 下载预发布包（免登录、长期保存），或取 Actions 工件，5 分钟准备，**不写内置盘**。这是当前最需要的贡献 |
-| 进入 macOS 基础系统（USB 根 + APFS） | ⚠️ 流程完整但未验证 | 需要额外构建 USB 根媒体（见下文阶段 B），Dell 上没人跑过 |
+| 进入 macOS 基础系统（USB 根 + APFS） | ⚠️ 尚未验证 | 原版在 USB 设备初始化期间停止，见阶段 B |
 | 装到内置 NVMe / 日常使用 | ❌ 不能 | 没有输入驱动、没有 GPU 加速、没有电池报告；Stage 1 范围不含这些 |
 
 > Releases 里的 `v0.1.0-stage1` 是同一个包，免登录下载并长期保存，附 `SHA256SUMS`；Actions 工件绑定 macOS 27.3 `26C5035r`，**7 天后过期**。所有实验只碰外置 USB，内置盘与 Windows 引导项保持不动。
@@ -82,8 +80,20 @@ Board facts 的出处：主线 Linux
 ### 阶段 B — 完整 USB 根（阶段 A 通过后再做）
 
 目的：把 macOS SystemOS/Data 放到外置盘的**连续分区**上，让 `ShengUfs` 源存储运行时挂载根卷。
-流程与工具全部继承自验证过的 Yoga 基线（`tools/build-usb-root.py`、`tools/deploy-usb-root.ps1`），
-**但从未在 Latitude 7455 上执行过**：
+流程沿用 Yoga 基线的 `tools/build-usb-root.py` 和 `tools/deploy-usb-root.ps1`。
+
+#### Latitude 7455 直连 USB-A 测试
+
+机主提供的原版启动录像和照片显示 `xHCI init step 4, storage step 2` 和 `IO reads=0`。
+换读卡器后，Windows 的 `pnputil /enum-devices /connected /class USB /relations /resources`
+显示 `067B:2731` 直连 `QCOM0D08` 的根集线器，控制器地址为 `0x0A400000`。
+这次 Windows 枚举与原版启动是两次独立观察。新地址的 DMA 和 XNU 端口枚举尚待验证。
+
+测试时只接直连的 USB-A 读卡器，保留原外置启动项。拍摄 `Dell USB-A` 开头的日志。
+若停在 `storage step 2`，记录 `port`、`speed` 和完整报错。端口为零表示没有就绪的根端口，
+非零表示设备寻址失败。记录回传前遮盖序列号。不要操作内置盘。
+
+#### 初次准备外置介质
 
 1. 同一块 USB 盘：**exFAT 数据分区 + FAT32 ESP**（512 字节逻辑扇区、GPT）。
 2. 从 26C5035r IPSW 解出三个窗口镜像放到 exFAT 分区：`plain/141-22233-021.dmg`（OS）、

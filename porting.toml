@@ -6,7 +6,7 @@ soc = "X1E-80-100"
 os_profile = "macos-27.3-26C5035r"
 summary = "Dell Latitude 7455 (X1E-80-100, Adreno X1-85): Stage 1 Format 2 macOS 27.3 bring-up repository via native ARM64 UEFI, derived from the ccmd16 UniXNU-yoga-slim7x baseline."
 
-# All areas are "planned": no Latitude 7455 hardware has been tested yet.
+# Areas remain planned until their completion criteria have been verified.
 # Board facts come from mainline Linux x1-dell-thena.dtsi and the mcclory/ubuntu-latitude-7455
 # field notes; baseline behavior is inherited from the same-SoC Yoga Slim 7x port.
 
@@ -153,19 +153,23 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
-    "Linux runs the same NVMe (pcie6a) and USB stack from first boot on this board, so the UniXNU USB storage path inherited from Yoga has a good chance to work unchanged.",
+    "Owner-provided Stage B console capture on v0.1.0-stage1 shows xHCI init step 4, storage step 2 and zero image reads at the inherited 0x0a000000 controller.",
+    "After changing the reader, Windows on the same Latitude 7455 enumerated 067b:2731 directly on the QCOM0D08 root hub at 0x0a400000. XNU access is unverified.",
     "The field notes report USB-C PD charging at 29-32 W on both ports, so an externally powered USB root disk is not required."
 ]
 completion = [
     "macOS base system boots from the external USB root with APFS volumes mounted read-only as designed."
 ]
 limits = [
-    "Hardware: NOT RUN. The internal NVMe is intentionally out of scope for Stage 1."
+    "Hardware: NOT RUN for the USB-A change. The internal NVMe is intentionally out of scope for Stage 1."
 ]
 next_action = [
-    "Get the first USB root boot log showing the root storage return line."
+    "Build and test the direct USB-A path. Capture the MMIO base, port, speed and storage status before evaluating APFS."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "README.md", revision = "87184646a3069f6d6a4b6f1d6e346807f5a67f6d", command = "F12 boot of the original Stage B USB media", result = "Owner capture shows storage step 2, IO reads=0. The patched driver has not run." },
+    { kind = "source", reference = "README.md", result = "Subsequent Windows PnP capture on the same unit maps the direct USB-A reader to QCOM0D08 at 0x0a400000." }
+]
 
 [[area]]
 id = "gpu"
@@ -183,6 +187,7 @@ procedure = [
     "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py in CI and package it as kernel.macho.gpuaddon."
 ]
 findings = [
+    "The Latitude USB-A test changes only the storage controller and diagnostics in YogaUsbTransport.cpp. Its GPU probe remains unchanged and the original boot failure did not validate GPU bring-up.",
     "The GPU registers, SPIs, SIDs and the gen70500 firmware are identical to the Yoga Slim 7x because it is the same X1-85 core; only the ZAP shader blob is board-specific and Dell needs its own driver-store copy.",
     "The iris video firmware qcvss8380.mbn on this board is also Dell-branded (dell/latitude-7455/) per the thena DTSI firmware-name properties."
 ]
@@ -329,6 +334,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "The direct USB-A test retains the existing DMA assumptions and power sampler in YogaUsbTransport.cpp. Windows enumeration alone does not establish that the controller stays powered after ExitBootServices.",
     "Linux on this board reports working deep suspend with Wi-Fi resume on the Concept kernel, evidence the pmic-glink path is functional; nothing is inherited for macOS yet."
 ]
 completion = [
