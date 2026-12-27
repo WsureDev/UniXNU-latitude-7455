@@ -116,30 +116,55 @@ int yoga_usb_msc_start(struct yoga_usb_msc *m, uintptr_t mmio, uint8_t *dma,
     memset(m, 0, sizeof(*m));
     m->step = 1;
     if (xhci_init(&m->controller, mmio, dma, dma_bus, dma_size)) return -1;
-    m->step = 2;
-    const uint32_t port = xhci_wait_port(&m->controller, 3000);
-    if (!port || xhci_address_device(&m->controller, &m->device, port)) goto fail;
-
     m->step = 3;
     m->command = xhci_alloc(&m->controller, 64, 64);
     m->status = xhci_alloc(&m->controller, 64, 64);
     m->buffer = xhci_alloc(&m->controller, YOGA_USB_READ_BYTES, YOGA_USB_READ_BYTES);
-    if (!m->command || !m->status || !m->buffer || configure(m, m->buffer)) goto fail;
+    if (!m->command || !m->status || !m->buffer) goto fail;
+    m->step = 2;
+    /* URS1/USB1 port 2, direct SuperSpeed bridge. Do not probe the dock. */
+    const uint32_t port = xhci_wait_target(&m->controller, 2, 3500);
+    if (!port || xhci_address_device(&m->controller, &m->device, port)) goto fail;
+    {
+        /* The owner's 152d:0583 bridge presents BOT on alternate 0 and UAS
+         * on alternate 1. Leave it on the default interface. */
+        m->step = 6;
+        uint8_t *b = m->buffer;
+        if (xhci_control(&m->controller, &m->device, 0x80, 6, 0x0100, 0, b, 18, 1500) != 18 ||
+            b[0] != 18 || b[1] != 1) goto fail;
+        m->vid = b[8] | (uint32_t)b[9] << 8;
+        m->pid = b[10] | (uint32_t)b[11] << 8;
+        if (m->vid != 0x152d || m->pid != 0x0583 || b[4] || !b[17]) goto fail;
+    }
+    m->step = 3;
+    if (configure(m, m->buffer)) goto fail;
 
     m->step = 4;
     const uint8_t ready[6] = {0};
     const uint8_t sense[6] = {3, 0, 0, 0, 18, 0};
-    for (unsigned i = 0; i < 5; ++i) {
+    /* Allow the USB NVMe bridge to become ready on BOT LUN 0. */
+    for (unsigned i = 0; i < 20u; ++i) {
         const int result = command(m, ready, sizeof(ready), 0, 0);
         if (result == 0) {
             const uint8_t capacity[10] = {0x25};
-            if (command(m, capacity, sizeof(capacity), 8, 1) ||
-                be32(m->buffer + 4) != YOGA_USB_SECTOR_BYTES || be32(m->buffer) == UINT32_MAX) goto fail;
-            m->sectors = be32(m->buffer) + 1;
-            return 0;
+            m->step = 5;
+            const int rc = command(m, capacity, sizeof(capacity), 8, 1);
+            if (rc < 0) goto fail;
+            if (rc == 0) {
+                if (be32(m->buffer + 4) != YOGA_USB_SECTOR_BYTES || be32(m->buffer) == UINT32_MAX)
+                    goto fail;
+                m->sectors = be32(m->buffer) + 1;
+                if (m->sectors != 120831998u) goto fail;
+                return 0;
+            }
         }
         if (result < 0) break;
-        command(m, sense, sizeof(sense), 18, 1);
+        if (!command(m, sense, sizeof(sense), 18, 1)) {
+            m->sense_key = m->buffer[2] & 15;
+            m->asc = m->buffer[12];
+            m->ascq = m->buffer[13];
+        }
+        m->step = 4;
         xhci_delay_us(150000);
     }
 fail:

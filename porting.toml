@@ -155,19 +155,27 @@ procedure = [
 findings = [
     "Owner-provided Stage B console capture on v0.1.0-stage1 shows xHCI init step 4, storage step 2 and zero image reads at the inherited 0x0a000000 controller.",
     "After changing the reader, Windows on the same Latitude 7455 enumerated 067b:2731 directly on the QCOM0D08 root hub at 0x0a400000. XNU access is unverified.",
+    "The owner reports no F12 entry with the plain USB-A reader. With the dock on the middle left USB-C, the 5a7f32b screen shows USB-A port 0, speed 0, zero image reads and no ready root port. Windows maps this reader through two hubs to QCOM0C8C, not QCOM0D08.",
+    "A different 152d:0583 USB NVMe bridge on QCOM0D08 port 3 advertises BOT alternate zero and UAS alternate one. The existing Rufus partition includes an AA64 loader and NTFS driver. This is a Windows observation only.",
+    "The owner reports no launch via the USB-A enclosure. On the middle left USB-C the JMicron F12 option led to the UniXNU built-in menu and a separate UEFI:NTFS AA64 loader lookup error on the old layout. No XNU output was observed in this recording.",
+    "The owner machine now reports 152d:0583 directly on URS1/USB1, QCOM0C8C at 0x0a800000, Windows root port 2. The inherited USB CDC peripheral uses the same controller and must stay off for this experiment.",
     "The field notes report USB-C PD charging at 29-32 W on both ports, so an externally powered USB root disk is not required."
 ]
 completion = [
     "macOS base system boots from the external USB root with APFS volumes mounted read-only as designed."
 ]
 limits = [
-    "Hardware: NOT RUN for the USB-A change. The internal NVMe is intentionally out of scope for Stage 1."
+    "Hardware: NOT RUN for the rebuilt direct USB-C NVMe enclosure. The USB-C dock is deferred. The internal NVMe is intentionally out of scope for Stage 1."
 ]
 next_action = [
-    "Build and test the direct USB-A path. Capture the MMIO base, port, speed and storage status before evaluating APFS."
+    "Boot only the external middle USB-C enclosure from a native FAT32 ESP. Record the F12 entry, PORTSC, USB identity, BOT status and SHNGROOT result."
 ]
 evidence = [
     { kind = "device", reference = "README.md", revision = "87184646a3069f6d6a4b6f1d6e346807f5a67f6d", command = "F12 boot of the original Stage B USB media", result = "Owner capture shows storage step 2, IO reads=0. The patched driver has not run." },
+    { kind = "device", reference = "README.md", revision = "5a7f32be72a1b7679b366f1d7a31a38ba9ec041c", command = "Owner F12 boot via middle USB-C dock, 2026-12-28", result = "Owner photographs 012-015 show xHCI init step 4, storage step 2, port 0, speed 0, IO reads 0 on USB-A." },
+    { kind = "source", reference = "README.md", result = "Owner laptop Windows PnP and hub descriptors show 152d:0583 alternate 0 BOT on QCOM0D08 port 3 and a separate USB-C dock." },
+    { kind = "device", reference = "README.md", revision = "bb34e7c0463eb3170575c4b96ceb25e0da23e0d6", command = "Owner boot video 017 on 2026-12-28 with the old two-partition layout", result = "F12 JMicron at 00:19, UniXNU built-in configuration at 00:27, UEFI:NTFS bootaa64.efi not found at 01:30. No proof of XNU startup." },
+    { kind = "source", reference = "README.md", result = "PnP USB properties on owner laptop show URS1/USB1 and a directly attached 152d:0583 bridge at root port 2. Controller resources start at 0x0a800000." },
     { kind = "source", reference = "README.md", result = "Subsequent Windows PnP capture on the same unit maps the direct USB-A reader to QCOM0D08 at 0x0a400000." }
 ]
 

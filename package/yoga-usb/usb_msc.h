@@ -14,6 +14,7 @@ extern "C" {
 struct yoga_usb_msc {
     struct xhci controller;
     struct xhci_device device;
+    uint32_t vid, pid, sense_key, asc, ascq;
     uint32_t in_endpoint, out_endpoint, tag, sectors, step;
     uint32_t burst[2];
     uint64_t read_commands, read_payload, read_status;

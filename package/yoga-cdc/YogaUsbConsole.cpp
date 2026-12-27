@@ -121,6 +121,13 @@ extern "C" void yoga_cdc_start(void)
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("yoga-usb-cdc", &enabled, sizeof(enabled)) || enabled != 1) return;
 
+    // The Dell USB-C root owns this same controller through xHCI.
+    // A stale boot menu must never switch it to peripheral mode.
+    unsigned root = 0;
+    if (PE_parse_boot_argn("yoga-usb-root", &root, sizeof(root)) && root == 1) {
+        printf("Dell USB-C: CDC disabled for USB root\n");
+        return;
+    }
     gcc = yoga_cdc_map_mmio(kGcc, kPageBytes);
     if (!gcc || !clocksOn()) {
         printf("Yoga CDC: left-front controller clocks unavailable\n");

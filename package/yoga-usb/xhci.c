@@ -215,11 +215,15 @@ static int command(struct xhci *x, uint64_t parameter, uint32_t control,
     barrier();
     xhci_wr32(x->db, 0);
     x->stats.commands++;
+    x->stats.last_cmd = (control >> 10) & 63;
+    x->stats.last_code = 0;
     if (!await_event(x, TRB_COMMAND_COMPLETION, dma_address(x, slot), out, timeout_ms)) {
         x->stats.command_failures++;
         return -1;
     }
+    x->stats.last_code = out->code;
     if (out->code != XHCI_SUCCESS) {
+        x->stats.failed_code = out->code;
         x->stats.command_failures++;
         return -2;
     }
@@ -280,6 +284,8 @@ int xhci_init(struct xhci *x, uintptr_t base, uint8_t *dma, uint64_t dma_bus_bas
         (dma_bus_base & 4095u) || dma_bus_base > UINT64_MAX - dma_size ||
         (!x->ac64 && dma_bus_base + dma_size > UINT64_C(0x100000000))) return -1;
     x->stats.init_step = 1;
+    for (uint32_t p = 1; p <= x->max_ports && p <= 4; ++p)
+        x->stats.before[p - 1] = xhci_portsc(x, p);
 
     xhci_stop(x);
     if (xhci_running(x)) return -1;
@@ -353,6 +359,7 @@ static void portsc_write(struct xhci *x, uint32_t port, uint32_t bits)
 static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t complete)
 {
     portsc_write(x, port, PORTSC_CHANGE);
+    x->stats.reset_mask |= reset == P_PR ? 1u : 2u;
     portsc_write(x, port, reset);
     const uint64_t deadline = xhci_now_us() + 1500000;
     while (xhci_now_us() < deadline) {
@@ -364,17 +371,20 @@ static int reset_port(struct xhci *x, uint32_t port, uint32_t reset, uint32_t co
     return 0;
 }
 
-uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
+static uint32_t wait_target(struct xhci *x, uint32_t target, uint32_t timeout_ms)
 {
+    if (target > x->max_ports) return 0;
+    const uint32_t first = target ? target : 1;
+    const uint32_t last = target ? target : x->max_ports;
     uint64_t deadline = xhci_now_us() + (uint64_t)timeout_ms * 1000;
     struct xhci_event event;
     uint32_t port = 0;
-    for (uint32_t n = 1; n <= x->max_ports; n++) {
+    for (uint32_t n = first; n <= last; n++) {
         if (!(xhci_portsc(x, n) & P_PP)) portsc_write(x, n, P_PP);
     }
     do {
         while (xhci_poll(x, &event)) defer(x, &event);
-        for (uint32_t n = 1; n <= x->max_ports; n++) {
+        for (uint32_t n = first; n <= last; n++) {
             const uint32_t status = xhci_portsc(x, n);
             if (!(status & P_CCS)) continue;
             if (!port) port = n;
@@ -394,12 +404,25 @@ uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
      * immediately after HCRST. An extra hot reset can drop that link. */
     const int ready = superspeed && (status & P_PED) && !(status & (15u << 5));
     if (!ready && !reset_port(x, port, P_PR, P_PRC) &&
-        (!(superspeed || port >= 2) || !reset_port(x, port, P_WPR, P_WRC))) return 0;
+        (!(superspeed || (!target && port >= 2)) || !reset_port(x, port, P_WPR, P_WRC))) return 0;
     portsc_write(x, port, PORTSC_CHANGE);
     while (xhci_poll(x, &event)) defer(x, &event);
     if (!(xhci_portsc(x, port) & P_PED)) return 0;
     if (!ready) xhci_delay_us(50 * 1000);
     return port;
+}
+
+uint32_t xhci_wait_target(struct xhci *x, uint32_t target, uint32_t timeout_ms)
+{
+    const uint32_t port = wait_target(x, target, timeout_ms);
+    for (uint32_t p = 1; p <= x->max_ports && p <= 4; ++p)
+        x->stats.after[p - 1] = xhci_portsc(x, p);
+    return port;
+}
+
+uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms)
+{
+    return xhci_wait_target(x, 0, timeout_ms);
 }
 
 /* Input contexts are shifted by one: the input control context sits at 0, so

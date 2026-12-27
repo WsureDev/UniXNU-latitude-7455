@@ -11,7 +11,7 @@ Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device reposi
 原生 EL1 4KB 内核运行 macOS 27.3 的设备仓库。它与联想 Yoga Slim 7x（X1E-78-100）是同一颗
 hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd16 仓库。
 
-> **USB-A 测试分支**。Latitude 7455 已有 XNU 控制台输出。本次改动尚待构建和实机验证。
+> **左侧中间 USB-C 直连硬盘盒实验**。旧介质能启动 UniXNU，本版本能否进入 XNU 和读根镜像仍待实机验证。
 > 旧版 `v0.1.0-stage1` 仍使用 Yoga 控制器地址。请勿用旧版工件判断本次修改是否生效。
 
 ## Hardware target
@@ -82,16 +82,29 @@ Board facts 的出处：主线 Linux
 目的：把 macOS SystemOS/Data 放到外置盘的**连续分区**上，让 `ShengUfs` 源存储运行时挂载根卷。
 流程沿用 Yoga 基线的 `tools/build-usb-root.py` 和 `tools/deploy-usb-root.ps1`。
 
-#### Latitude 7455 直连 USB-A 测试
+#### Latitude 7455 左侧中间 USB-C 直连测试
 
 机主提供的原版启动录像和照片显示 `xHCI init step 4, storage step 2` 和 `IO reads=0`。
 换读卡器后，Windows 的 `pnputil /enum-devices /connected /class USB /relations /resources`
 显示 `067B:2731` 直连 `QCOM0D08` 的根集线器，控制器地址为 `0x0A400000`。
 这次 Windows 枚举与原版启动是两次独立观察。新地址的 DMA 和 XNU 端口枚举尚待验证。
 
-测试时只接直连的 USB-A 读卡器，保留原外置启动项。拍摄 `Dell USB-A` 开头的日志。
-若停在 `storage step 2`，记录 `port`、`speed` 和完整报错。端口为零表示没有就绪的根端口，
-非零表示设备寻址失败。记录回传前遮盖序列号。不要操作内置盘。
+机主在 2026-12-28 使用 `5a7f32b`，简单 USB-A 读卡器没有出现在 F12。
+换用左侧中间 USB-C 的扩展坞后，XNU 最后一屏显示 USB-A 的 port、speed 和 IO reads 都为 0。
+该扩展坞的读卡器在 Windows 属于 QCOM0C8C 的两级集线器，留待后续适配。
+
+机主随后报告 USB-A 不能触发硬盘盒引导。左侧中间 USB-C 直连 JMicron 时，机主录像 017
+的 00:19 可见 F12 项，00:27 进入 UniXNU 的 `built-in configuration`，01:30 可见
+UEFI:NTFS 在旧分区查找 `efi\boot\bootaa64.efi` 返回 `[14] Not Found`。这轮没有看到 XNU。
+Windows 的同一台机器上，`pnputil /enum-devices /connected /class USB /properties /resources`
+和筛选 `USB\VID_152D&PID_0583` 的位置属性可核对 URS1/USB1、QCOM0C8C、0x0A800000、根端口 2。
+该桥在先前 USB-A 观察中有 BOT 备用设置 0 和 UAS 备用设置 1。
+
+此分支只给该外置硬盘盒使用。接在左侧中间 USB-C，不接 HUB，靠屏幕的接口留给电源。
+用 GPT、2 GiB FAT32 ESP 和 exFAT 数据分区。将 AA64 入口、`EFI/UniXNU/unixnu.toml`
+及 Payloads 放到同一个 ESP。根镜像和日志必须按此盘新算物理位置，禁止沿用之前 NTFS 的位置。
+关闭共用该控制器的 CDC。先核对 F12、USB-C 菜单，再拍摄 Dell USB-C、PORTSC、BOT、
+SHNGROOT 和最后报错，提交前去除序列号。不要操作内置磁盘和 Windows 启动项。
 
 #### 初次准备外置介质
 

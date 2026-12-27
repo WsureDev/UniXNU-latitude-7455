@@ -47,6 +47,7 @@ struct xhci_stats {
     uint64_t commands, command_failures, transfers, transfer_failures, events;
     uint64_t rx_bytes, tx_bytes, port_changes, stalls;
     uint32_t last_completion, last_port, init_step;
+    uint32_t before[4], after[4], last_cmd, last_code, failed_code, reset_mask;
 };
 
 /* An event pulled off the ring that the current waiter did not ask for. */
@@ -85,6 +86,8 @@ int xhci_poll(struct xhci *x, struct xhci_event *event);
 
 /* Wait for a connected port, reset it, and return its number (0 = none). */
 uint32_t xhci_wait_port(struct xhci *x, uint32_t timeout_ms);
+/* Select exactly one detected root port. Zero keeps automatic discovery. */
+uint32_t xhci_wait_target(struct xhci *x, uint32_t port, uint32_t timeout_ms);
 uint32_t xhci_portsc(struct xhci *x, uint32_t port);
 
 /* Enable a slot, build the contexts, and address the device on `port`. */

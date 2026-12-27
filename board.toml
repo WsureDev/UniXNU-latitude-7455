@@ -121,8 +121,8 @@ kernel_args = [
   "use_contiguous_hint=0",
   "native-ufs-diagnostics=1",
   "exec-log=1",
-  # CDC can be enabled by adding yoga-early-usb-debug=1 to this boot entry.
-  "yoga-usb-cdc=1",
+  # The USB-C root host uses the same controller as the inherited CDC gadget.
+  "yoga-usb-cdc=0",
   "offline-mobile-graphics-load=1",
   "offline-iogpu-load=1",
   "ethernet=1",

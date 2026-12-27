@@ -15,10 +15,10 @@ extern "C" void yoga_gpu_power_report(void);
 extern "C" void yoga_gpu_cx_probe(void);
 
 namespace {
-// Latitude 7455 USB-A: ACPI QCOM0D08, usb_mp in hamoa.dtsi.
+// Latitude 7455 middle left USB-C: QCOM0C8C / URS1 / USB1, direct root port 2.
 // Do not reset unrelated controllers while looking for the root device.
-constexpr IOPhysicalAddress kRightXhciBase = 0x0a400000;
-constexpr IOByteCount kRightXhciBytes = 0x8000;
+constexpr IOPhysicalAddress kMiddleXhciBase = 0x0a800000;
+constexpr IOByteCount kMiddleXhciBytes = 0x8000;
 constexpr IOByteCount kArenaBytes = 1024 * 1024;
 constexpr uint32_t kSectorsPerBlock = 4096 / YOGA_USB_SECTOR_BYTES;
 
@@ -95,6 +95,38 @@ extern "C" uint64_t xhci_now_us(void)
     return (ticks / 96) * 5 + (ticks % 96) * 5 / 96;
 }
 
+static void dellBoxReport()
+{
+    const auto &s = storage.controller.stats;
+    printf("Dell BOX: init=%u step=%u port=%u speed=%u id=%04x:%04x sectors=%u\n",
+           s.init_step, storage.step, storage.device.port, storage.device.speed, storage.vid,
+           storage.pid, storage.sectors);
+    printf("Dell PORTSC: before=%08x/%08x/%08x/%08x after=%08x/%08x/%08x/%08x resets=%u\n",
+           s.before[0], s.before[1], s.before[2], s.before[3],
+           s.after[0], s.after[1], s.after[2], s.after[3], s.reset_mask);
+    printf("Dell BOT: cmd=%u cc=%u fail=%u event=%u sense=%02x/%02x/%02x\n",
+           s.last_cmd, s.last_code, s.failed_code, s.last_completion,
+           storage.sense_key, storage.asc, storage.ascq);
+}
+
+static bool checkDellRoot()
+{
+    // Verify the physical extent before publishing this storage or opening the log.
+    // Only the three-window 26C5035r SHNGROOT v1 image is supported here.
+    static const uint8_t header[] = {
+        'S', 'H', 'N', 'G', 'R', 'O', 'O', 'T', 1, 0, 0, 0, 3, 0, 0, 0,
+        0, 0, 0x10, 0x11, 4, 0, 0, 0
+    };
+    storage.step = 7;
+    if (yoga_usb_msc_read(&storage, static_cast<uint32_t>(firstSector), kSectorsPerBlock)) return false;
+    const volatile uint8_t *p = storage.buffer;
+    storage.step = 8;
+    for (unsigned i = 0; i < sizeof(header); ++i) {
+        if (p[i] != header[i]) return false;
+    }
+    return true;
+}
+
 bool yogaUsbStart(const char **reason)
 {
     if (storageReady) return true;
@@ -106,15 +138,19 @@ bool yogaUsbStart(const char **reason)
         *reason = "Yoga USB root extent missing or unaligned";
         return false;
     }
+    if (sectors != 34113536 || firstSector < 4194304) {
+        *reason = "Dell BOX unexpected root extent";
+        return false;
+    }
     endSector = firstSector + sectors;
-    printf("Dell USB-A: xHCI base=0x%08x\n", static_cast<unsigned>(kRightXhciBase));
-    IODeviceMemory *mmio = IODeviceMemory::withRange(kRightXhciBase, kRightXhciBytes);
+    printf("Dell USB-C: xHCI base=0x%08x\n", static_cast<unsigned>(kMiddleXhciBase));
+    IODeviceMemory *mmio = IODeviceMemory::withRange(kMiddleXhciBase, kMiddleXhciBytes);
     if (mmio) {
         registers = mmio->map(kIOMapAnywhere | kIOMapInhibitCache);
         mmio->release();
     }
     if (!registers) {
-        *reason = "Dell USB-A xHCI MMIO map failed";
+        *reason = "Dell USB-C xHCI MMIO map failed";
         return false;
     }
 
@@ -125,28 +161,31 @@ bool yogaUsbStart(const char **reason)
         static_cast<IOOptionBits>(kIOMapInhibitCache) | static_cast<IOOptionBits>(kIOMemoryMapperNone),
         kArenaBytes, YOGA_USB_READ_BYTES);
     if (!arena || arena->prepare() != kIOReturnSuccess) {
-        *reason = "Dell USB-A xHCI DMA allocation failed";
+        *reason = "Dell USB-C xHCI DMA allocation failed";
         return false;
     }
     IOByteCount contiguous = 0;
     const uint64_t bus = arena->getPhysicalSegment(0, &contiguous, kIOMemoryMapperNone);
     ioLock = IOLockAlloc();
     if (!bus || bus % YOGA_USB_READ_BYTES || contiguous < kArenaBytes || !ioLock) {
-        *reason = "Dell USB-A xHCI DMA arena is not contiguous and aligned";
+        *reason = "Dell USB-C xHCI DMA arena is not contiguous and aligned";
         return false;
     }
     auto *memory = static_cast<uint8_t *>(arena->getBytesNoCopy());
     if (yoga_usb_msc_start(&storage, registers->getVirtualAddress(), memory, bus, kArenaBytes)) {
         printf("Yoga USB: xHCI init step %u, storage step %u\n", storage.controller.stats.init_step, storage.step);
-        printf("Dell USB-A: base=0x%08x port=%u speed=%u\n", static_cast<unsigned>(kRightXhciBase),
-               storage.device.port, storage.device.speed);
+        dellBoxReport();
+        if (storage.step == 6) {
+            *reason = "Dell BOX expected USB bridge 152d:0583";
+            return false;
+        }
         // msc_start clears device first. address_device records a nonzero
         // port before the first command, including when that command fails.
         if (storage.step == 2) {
-            *reason = storage.device.port ? "Dell USB-A xHCI device addressing failed"
-                                          : "Dell USB-A no ready root port";
+            *reason = storage.device.port ? "Dell USB-C xHCI device addressing failed"
+                                          : "Dell USB-C no ready root port";
         } else {
-            *reason = "Dell USB-A xHCI or USB mass storage initialization failed";
+            *reason = "Dell USB-C xHCI or USB mass storage initialization failed";
         }
         return false;
     }
@@ -154,11 +193,18 @@ bool yogaUsbStart(const char **reason)
         *reason = "Yoga USB root extent exceeds the attached disk";
         return false;
     }
+    const bool verified = checkDellRoot();
+    dellBoxReport();
+    if (!verified) {
+        *reason = storage.step == 7 ? "Dell BOX root read failed" : "Dell SHNGROOT header missing";
+        return false;
+    }
+    printf("Dell BOX: SHNGROOT OK, direct USB-C\n");
     readCache.data = static_cast<uint8_t *>(IOMalloc(4096 * YogaReadCache::slots));
     printf("Yoga USB: port speed ID=%u cache KiB=%u burst_out=%u burst_in=%u\n", storage.device.speed,
            readCache.data ? 4u * YogaReadCache::slots : 0u, storage.burst[0], storage.burst[1]);
     storageReady = true;
-    printf("Dell USB-A: xHCI ready, port=%u, %u sectors, root [%llu, %llu)\n",
+    printf("Dell USB-C: xHCI ready, port=%u, %u sectors, root [%llu, %llu)\n",
            storage.device.port, storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
     return true;
