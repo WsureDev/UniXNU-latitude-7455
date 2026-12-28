@@ -64,6 +64,57 @@ body = once(body, 'attached=display->attach(self);', """
             OSObject *uuid=self->getProperty("IOMFBUUID");
             if(uuid)display->setProperty("IOMFBUUID",uuid);
             attached=display->attach(self);""")
+# Board overlay for the pinned 2bb3503 GopFramebuffer. Adapted from
+# ccmd16/UniXNU-yoga-slim7x 08ca574 + ff7aa8e. Share one bounded layout
+# between validation and transfer. Never send 'b3a8' down a BGRX path.
+xr_header = probe.with_name('YogaXr10.h')
+(stage / xr_header.name).write_bytes(xr_header.read_bytes())
+body = once(body, '#include "NativeLegacyRequest.h"',
+            '#include "NativeLegacyRequest.h"\n#include "YogaXr10.h"')
+body = once(body,
+            'return nativeBgra(format,planes) || nativeHalf(format,planes);}',
+            '''return nativeBgra(format,planes) || nativeHalf(format,planes) || yogaXr10(format,planes);}
+static inline uint64_t yogaSurfaceStride(OSObject *surface,uint32_t format,uint32_t planes) {
+    const uint64_t raw=native_legacy_surface_stride(surface);
+    if(!yogaXr10(format,planes))return raw;
+    return yogaScanoutStride(format,planes,native_legacy_surface_width(surface),
+                             native_legacy_surface_height(surface),raw,native_legacy_surface_allocation(surface));
+}''')
+body = once(body, 'native_legacy_surface_bounds(width,height,native_legacy_surface_stride(surface),',
+            'native_legacy_surface_bounds(width,height,yogaSurfaceStride(surface,format,planes),')
+body = once(body,
+            '        const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);\n'
+            '        const bool half=nativeHalf(format,planes);',
+            '        const bool half=nativeHalf(format,planes),xr10=yogaXr10(format,planes);')
+body = once(body, '        uint64_t sourceStride=native_legacy_surface_stride(surface);',
+            '        const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);\n'
+            '        const uint64_t sourceStride=yogaSurfaceStride(surface,format,planes);')
+body = once(body, '!nativeScanoutFormat(native_legacy_surface_format(surface),native_legacy_surface_planes(surface))',
+            '!nativeScanoutFormat(format,planes)')
+for latch in ('latchRequest', '!latchRequest'):
+    body = once(body, f'if(directOn && !half && !gpuBypass && {latch})',
+                f'if(directOn && !half && !xr10 && !gpuBypass && {latch})')
+body = once(body, 'if(!gpuBypass && native_legacy_gpu_offer(this,memory,',
+            'if(!xr10 && !gpuBypass && native_legacy_gpu_offer(this,memory,')
+body = once(body, '        if(half) {\n            if(!native_legacy_prepare_scanout())',
+            '        if(half || xr10) {\n            if(!native_legacy_prepare_scanout())')
+body = once(body,
+            '''            if(!convertHalfRows(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,
+                reinterpret_cast<const void *>(source->getVirtualAddress()),source->getLength(),sourceStride,width,height)) {''',
+            '''            auto *dst=reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress());
+            const auto *src=reinterpret_cast<const void *>(source->getVirtualAddress());
+            const bool copied=xr10
+                ? yogaCopyXr10Rows(dst,bootMapping->getLength(),video.v_rowBytes,src,allocation,sourceStride,width,height)
+                : convertHalfRows(dst,bootMapping->getLength(),video.v_rowBytes,src,source->getLength(),sourceStride,width,height);
+            if(!copied) {''')
+body = once(body, '            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);',
+            r'''            if(xr10) {
+                static unsigned announced;
+                if(!__atomic_exchange_n(&announced,1u,__ATOMIC_RELAXED))
+                    IOLog("Dell XR10: first b3a8 CPU copy %ux%u srcStride=%llu dstStride=%u bytes=%llu\n",
+                          width,height,sourceStride,unsigned(video.v_rowBytes),length);
+            }
+            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(9);''')
 staged.write_text(body)
 script = once(driver.read_text(), 'from kernel_target import',
               f'sys.path.insert(0, {str(driver.parent)!r})\nfrom kernel_target import')
@@ -250,7 +301,7 @@ archive.unlink(missing_ok=True)
 ctx['run'](['xcrun', 'ar', 'rcs', archive, ctx['late'], out / 'original-bindings.o',
             out / 'original-addresses.o', out / 'LegacyDisplayProbe.o', out / 'LegacyDisplaySupport27.o',
             *extra_objects])
-sources = [builder, abi_path, probe, driver, compiler, staged, Path(__file__).resolve(), *extra_sources,
+sources = [builder, abi_path, probe, xr_header, driver, compiler, staged, Path(__file__).resolve(), *extra_sources,
            *sorted((tree / 'drivers/GopFramebuffer').glob('*.h')),
            tree / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp']
 sha = ctx['sha']

@@ -107,7 +107,7 @@ Windows 的同一台机器上，`pnputil /enum-devices /connected /class USB /pr
 按当时的驱动代码，分址命令返回 USB 事务错误，后续释放槽位成功。尚未读出设备描述符或根镜像。
 跳过端口复位是否造成这次错误仍需验证。
 
-本轮限定直连端口 2 先热复位，等待链路稳定后再分址。仅在分址返回错误码 4 且成功释放槽位后
+`8d46814` 限定直连端口 2 先热复位，等待链路稳定后再分址。仅在分址返回错误码 4 且成功释放槽位后
 重试，最多发三次分址命令。按次序记录热复位、温复位、热复位及每次分址结果。
 `Dell ENUM` 的 `addrCC` 为 1 表示分址成功，为 0 表示未取到完成码，须结合 `tries`、
 `Dell RESET` 中复位后和分址后的两次端口值与 `Dell BOT` 判断。参见
@@ -118,6 +118,30 @@ Windows 的同一台机器上，`pnputil /enum-devices /connected /class USB /pr
 及 Payloads 放到同一个 ESP。根镜像和日志必须按此盘新算物理位置，禁止沿用之前 NTFS 的位置。
 关闭共用该控制器的 CDC。先核对 F12、USB-C 菜单，再拍摄 Dell USB-C、PORTSC、BOT、
 SHNGROOT 和最后报错，提交前去除序列号。不要操作内置磁盘和 Windows 启动项。
+
+#### USB-C 根盘通过后的图形测试
+
+2026-12-28，机主使用 `8d46814` 在相同的左侧中间 USB-C 直连硬盘盒上启动。
+机主 Pocket 录像、照片与本机读取的启动日志快照 141 显示，端口 2 热复位后
+`tries=1 addrCC=1/0/0`，`SHNGROOT OK`，BSD 根为 disk9s1。PID 1 执行 launchd，
+PID 110 执行 loginwindow。末次统计为根盘读取 65147 次、错误 0，Data 读取 3696 次、
+写入 11797 次、失败 0。该轮没有用到分址重试。
+
+GPU 自检 `st=0x0`，插件 5 个文件写入成功，WindowServer 打开 AGXAccelerator 类型
+16711 成功。WindowServer 在 PID 105 到 608 之间共 14 次因信号 6 退出。
+显示客户端累计 60，`validated=0 copies=0`。看到了文字控制台，桌面尚未验证。
+机主在 Windows 下的 AUO0BA4 EDID 显示 2560×1600、301×188 mm。只设置 216 dpi
+提示，复制时遵守 GOP 的 2560×1596、每行 10240 字节，不扩展显存映射。
+
+同芯片 [Yoga 实测记录](https://github.com/ccmd16/UniXNU-yoga-slim7x/blob/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5/porting.toml#L155)
+把类似崩溃定位到 Metal 格式 550。此分支参考 ccmd16 的 `9a5a6e7`、`08ca574` 和
+`ff7aa8e`，在 NativeMetal 导入时适配 550–555，对双平面 `b3a8` 的颜色平面做有界
+CPU 转换，只输出普通 BGRA。未验证 HDR 色彩精度。Dell 日志没有给出触发崩溃的像素格式，
+这仍是待验证的假设。沿用原有 USB、GPU 中断及命令提交路径。
+
+下次测试请保留硬盘盒连接和日志区。观察 WindowServer 是否持续存活，能否看到图形界面，
+以及 `Dell panel`、`Dell XR10`、`first GOP copy`、`validated`、`copies`、`rejected`
+和 I/O 错误数。若走普通 BGRA 路径，可能没有 XR10 标记。原始日志、图像、固件留在机主设备。
 
 #### 初次准备外置介质
 

@@ -169,6 +169,48 @@ def patch_nativemetal_for_x185(nm: Path) -> None:
         '        (chip_id == NM_AIR_CHIP_ADRENO_750 ||\n'
         '         (is_a740_gen2 && a740_preamble_consts_enabled()))) {',
     )
+    # 5. Port the 26C5035r XR10 workaround from ccmd16/UniXNU-yoga-slim7x
+    # (9a5a6e7). Keep the existing Dell PM4 paths and os_log destination.
+    # These aliases give IOSurface imports a storage-compatible format, not
+    # full XR transfer functions. Do not advertise native XR10 support.
+    replace_once(
+        nm / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
+        '- (BOOL)supportsBGR10A2 { return YES; }\n'
+        '- (BOOL)supportsExtendedXR10Formats { return YES; }',
+        '- (BOOL)supportsBGR10A2 { return NO; }\n'
+        '- (BOOL)supportsExtendedXR10Formats { return NO; }\n'
+        '- (BOOL)isRGB10A2GammaSupported { return NO; }',
+    )
+    replace_once(
+        nm / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
+        '    const uint16_t fmt = bindBiPlanarYCbCr ? ycbcrFmt : nm_v2_map_mtl_pixel_format(rawMtlFmt);',
+        '    if (rawMtlFmt >= 550u && rawMtlFmt <= 555u) {\n'
+        '        static std::atomic<uint32_t> sXrLogCount{0u};\n'
+        '        if (sXrLogCount.fetch_add(1u, std::memory_order_relaxed) < 8u) {\n'
+        '            nm_v2_oslog_err("iosurface_xr10_compat mtlFmt=%llu fourcc=0x%08x plane=%lu/%zu bpr=%zu alloc=%zu %lux%lu",\n'
+        '                            (unsigned long long)rawMtlFmt, (unsigned)surfFourCC,\n'
+        '                            (unsigned long)plane, planeCount, bpr, allocSize,\n'
+        '                            (unsigned long)desc.width, (unsigned long)desc.height);\n'
+        '        }\n'
+        '    }\n'
+        '    const uint16_t fmt = bindBiPlanarYCbCr\n'
+        '        ? ycbcrFmt\n'
+        '        : (((rawMtlFmt == 550u || rawMtlFmt == 551u) && plane == 1u)\n'
+        '            ? nm_v2_map_mtl_pixel_format(10u)\n'
+        '            : nm_v2_map_mtl_pixel_format(rawMtlFmt));',
+    )
+    replace_once(
+        nm / 'rust/native-metal-v2-ffi/src/lib.rs',
+        '        325 => PixelFormat::Rgba32Float as u16,         // MTLPixelFormatRGB32Float\n'
+        '        _ => PixelFormat::None as u16,',
+        '        325 => PixelFormat::Rgba32Float as u16,         // MTLPixelFormatRGB32Float\n'
+        '        // Extended XR10 formats (550..555): map 32-bit XR10 (RGB10A8_2P_XR10 plane 0 / BGR10_XR)\n'
+        '        // to Bgr10A2Unorm (4 bpp) and 64-bit BGRA10_XR to Rgba16Float (8 bpp) so WindowServer\n'
+        '        // can import the composite destination instead of receiving PixelFormat::None.\n'
+        '        550 | 551 | 554 | 555 => PixelFormat::Bgr10A2Unorm as u16,\n'
+        '        552 | 553 => PixelFormat::Rgba16Float as u16,\n'
+        '        _ => PixelFormat::None as u16,',
+    )
     print('Patched UniXNU/NativeMetal for Adreno X1-85 (0x43050c01 / Mesa 0xffff43050c01)', flush=True)
 
 

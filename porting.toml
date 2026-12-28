@@ -112,7 +112,7 @@ evidence = []
 id = "display"
 status = "planned"
 components = ["GopFramebuffer"]
-paths = ["patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "dts/latitude_7455.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch"]
+paths = ["patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "package/yoga-usb/YogaXr10.h", "tests/yoga-xr10.cpp", "scripts/build-yoga-display.py", "dts/latitude_7455.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch"]
 inputs = [
     "14-inch 2560x1600 touch eDP panel behind mdss_dp3; panel ID LGD 0x0754 (not in the panel-edp table), reported as using conservative timings on Linux."
 ]
@@ -123,6 +123,8 @@ procedure = [
     "Confirm console text renders through the GOP extent at the first boot."
 ]
 findings = [
+    "On 2026-12-28 the Latitude owner captured a live GOP console on 8d46814. Windows EDID on this unit identifies AUO0BA4, 2560x1600 at 301x188 mm. XNU reports 2560x1596 at 10240 bytes per row. Keep exactly the firmware extent even with the 216 dpi hint.",
+    "Snapshot 141 reports no validated swaps or copies. A two-plane b3a8 conversion for the pinned NativeMetal layout is a candidate only. No XR10 failure was directly logged on the Dell.",
     "On Linux the dp_aux_backlight device exists with max_brightness 0 (brightness broken, LP #2159387 family); Stage 1 does not attempt backlight control, and GopFramebuffer scanout does not depend on it.",
     "The thena DTSI drives the panel with enable-gpios tlmm 74 and vreg_edp_3p3, where the fixed regulator has regulator-boot-on but not regulator-always-on; keep this difference in mind when display mode-set work starts.",
     "The Dell GOP resolution (2560x1600) differs from the Yoga panel (2944x1840); all GopFramebuffer behavior is resolution-independent per the baseline."
@@ -131,12 +133,15 @@ completion = [
     "vc-text=1 console visible and legible on the internal panel at the first boot."
 ]
 limits = [
-    "Hardware: NOT RUN. No brightness control, no DPU mode-set, no touch digitizer in Stage 1."
+    "The owner observed the console. Desktop and XR10 scanout remain untested. No brightness control, DPU mode-set or touch digitizer in Stage 1."
 ]
 next_action = [
-    "Photo of the first console output on the internal panel."
+    "Check for a stable WindowServer, first GOP copy, validated swaps, any XR10 or rejected surface diagnostics and a visible interface."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner USB-C boot on 2026-12-28, Pocket recording and boot log snapshot 141", result = "Visible console, Yoga FB pending 2560x1596 stride=10240, clients=60 validated=0 copies=0." },
+    { kind = "source", reference = "README.md", result = "Owner Windows EDID AUO0BA4, preferred detailed timing 2560x1600, 301x188 mm." }
+]
 
 [[area]]
 id = "storage"
@@ -153,6 +158,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "The owner booted 8d46814 from the same direct USB-C enclosure on 2026-12-28. After a hot reset, addressing succeeded on the first attempt, SHNGROOT was accepted and launchd started. The WindowServer loop is downstream.",
     "Owner-provided Stage B console capture on v0.1.0-stage1 shows xHCI init step 4, storage step 2 and zero image reads at the inherited 0x0a000000 controller.",
     "After changing the reader, Windows on the same Latitude 7455 enumerated 067b:2731 directly on the QCOM0D08 root hub at 0x0a400000. XNU access is unverified.",
     "The owner reports no F12 entry with the plain USB-A reader. With the dock on the middle left USB-C, the 5a7f32b screen shows USB-A port 0, speed 0, zero image reads and no ready root port. Windows maps this reader through two hubs to QCOM0C8C, not QCOM0D08.",
@@ -166,12 +172,13 @@ completion = [
     "macOS base system boots from the external USB root with APFS volumes mounted read-only as designed."
 ]
 limits = [
-    "Hardware: b16de6b reached XNU, not the root disk. Explicit port reset and address retry remain unverified on hardware. The USB-C dock is deferred. The internal NVMe is intentionally out of scope for Stage 1."
+    "The first address attempt after reset worked on this unit. The retry path has not run. The USB-C dock is deferred. The internal NVMe is intentionally out of scope for Stage 1."
 ]
 next_action = [
-    "Test the middle USB-C enclosure after port reset. Record Dell ENUM, RESET and BOT, bridge ID, SHNGROOT and the final output."
+    "Keep the tested port and controller. Check root and Data errors over the next GUI test."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner F12 direct USB-C boot on 2026-12-28, snapshot 141", result = "Port 2, tries=1 addrCC=1/0/0, SHNGROOT OK, BSD root disk9s1, root_reads=65147 errors=0, Data reads=3696 writes=11797 failures=0." },
     { kind = "device", reference = "README.md", revision = "87184646a3069f6d6a4b6f1d6e346807f5a67f6d", command = "F12 boot of the original Stage B USB media", result = "Owner capture shows storage step 2, IO reads=0. The patched driver has not run." },
     { kind = "device", reference = "README.md", revision = "5a7f32be72a1b7679b366f1d7a31a38ba9ec041c", command = "Owner F12 boot via middle USB-C dock, 2026-12-28", result = "Owner photographs 012-015 show xHCI init step 4, storage step 2, port 0, speed 0, IO reads 0 on USB-A." },
     { kind = "source", reference = "README.md", result = "Owner laptop Windows PnP and hub descriptors show 152d:0583 alternate 0 BOT on QCOM0D08 port 3 and a separate USB-C dock." },
@@ -185,18 +192,20 @@ evidence = [
 id = "gpu"
 status = "planned"
 components = ["Adreno740", "AdrenoMetal", "ArmSmmu4K", "AdrenoPM4", "AdrenoFirmware", "Sm8550Platform"]
-paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "board.toml", "package/*Adreno*"]
+paths = ["patches/xnu/yoga-mmio-guard.patch", "package/yoga-usb/YogaAdrenoRuntime.cpp", "package/yoga-usb/YogaGpuBringup.h", "package/yoga-usb/YogaCxVote.h", "package/yoga-usb/YogaPlatform.h", "package/yoga-usb/YogaAdreno.h", "package/yoga-usb/YogaUsbTransport.cpp", "scripts/build-yoga-adreno.py", "tools/fetch-yoga-gpu-fw.py", "tools/build-yoga-gpu-addon-ci.py", "board.toml", "package/*Adreno*"]
 inputs = [
     "Adreno X1-85 (A7xx architecture, chip id 0x43050c01) driven through UniXNU Adreno740 + NativeMetal on the same hardware as the Yoga baseline.",
     "Board-specific GPU ZAP firmware qcom/x1e80100/dell/latitude-7455/qcdxkmsuc8380.mbn from the Windows DriverStore."
 ]
 configuration = [
-    "The Stage 1 kernel embeds Adreno740 with the inherited yoga-gpu chosen node (chip-id 0x43050c01, gpu/gmu/smmu/gpucc bases); GPU acceleration is packaged as the CI-built NativeMetal addon."
+    "The Stage 1 kernel embeds Adreno740 with the inherited yoga-gpu chosen node (chip-id 0x43050c01, gpu/gmu/smmu/gpucc bases); the device recipe packages the NativeMetal addon."
 ]
 procedure = [
-    "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py in CI and package it as kernel.macho.gpuaddon."
+    "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py and package kernel.macho.gpuaddon with the corresponding owner trust cache."
 ]
 findings = [
+    "Owner snapshot 141 on 2026-12-28 shows Adreno selftest st=0x0, five addon files installed and WindowServer opening AGXAccelerator type 16711 successfully. Fourteen WindowServer processes aborted with signal 6. The precise userspace assertion is unknown.",
+    "On the Yoga Slim 7x, ccmd16 recorded the same abort loop and a workaround for Metal format 550 in 9a5a6e7. Try the import aliases and b3a8 CPU conversion on the Dell without changing GPU interrupt routing, PM4 fast paths or USB.",
     "The Latitude USB-A test changes only the storage controller and diagnostics in YogaUsbTransport.cpp. Its GPU probe remains unchanged and the original boot failure did not validate GPU bring-up.",
     "The GPU registers, SPIs, SIDs and the gen70500 firmware are identical to the Yoga Slim 7x because it is the same X1-85 core; only the ZAP shader blob is board-specific and Dell needs its own driver-store copy.",
     "The iris video firmware qcvss8380.mbn on this board is also Dell-branded (dell/latitude-7455/) per the thena DTSI firmware-name properties."
@@ -205,13 +214,15 @@ completion = [
     "Metal plugin loads with hardware acceleration on hardware."
 ]
 limits = [
-    "Hardware: NOT RUN. The GPU addon is built and packaged in CI only.",
-    "The Dell ZAP firmware has not been provided by any contributor yet; nothing GPU-related can be verified before that."
+    "GPU self-test and client open succeeded on the owner device. Actual hardware composition and a stable desktop remain unverified. Keep the Dell firmware private."
 ]
 next_action = [
-    "Collect qcdxkmsuc8380.mbn from a Latitude 7455 DriverStore backup and record its SHA-256 in proprietary-files.txt."
+    "Compare WindowServer exit cadence and swap counters with snapshot 141. Check for GPU faults and root I/O errors."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner 2026-12-28 USB-C snapshot 141", result = "WindowServer PIDs 105 through 608, 14 exits status 0x6 reason 2:6, no successful display swap." },
+    { kind = "source", reference = "https://github.com/ccmd16/UniXNU-yoga-slim7x/blob/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5/porting.toml#L155", result = "The Yoga reference reports format 550 and 1039 b3a8 swaps with no abort on 9a5a6e7. This is separate hardware." }
+]
 
 [[area]]
 id = "memory"

@@ -100,6 +100,13 @@ void native_legacy_display_late_probe(void) {
         if (v.v_width == 2944 && v.v_height == 1840) {
             uint32_t dpi = 239;
             nub->setProperty("dot-pitch", &dpi, sizeof(dpi));
+        } else if (v.v_width == 2560 && (v.v_height == 1596 || v.v_height == 1600)) {
+            // Dell AUO0BA4 EDID: 2560 x 1600 in 301 x 188 mm. Use the
+            // firmware's visible height and mapping, including 1596 rows.
+            uint32_t dpi = 216;
+            const bool ok = nub->setProperty("dot-pitch", &dpi, sizeof(dpi));
+            IOLog("Dell panel: %ux%u stride=%u dpi=%u set=%u\n", unsigned(v.v_width),
+                  unsigned(v.v_height), unsigned(v.v_rowBytes), dpi, unsigned(ok));
         }
         attached = nub->attach(parent);
         running = attached && nub->start(parent);
