@@ -17,7 +17,7 @@ extern "C" uint64_t xhci_now_us(void);
 namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
-constexpr bool shortCheck = true;
+constexpr bool shortCheck = false;
 constexpr unsigned runSeconds = shortCheck ? 7 : 120;
 
 struct Mmio {

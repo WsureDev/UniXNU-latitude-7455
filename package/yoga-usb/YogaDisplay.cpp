@@ -38,6 +38,7 @@ extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern volatile int native_iogpu_load_status;
 extern void yoga_software_aes_probe(void);
 extern void yoga_ethernet_probe(void);
+extern void dell_hid_start(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
 
@@ -139,6 +140,7 @@ void native_legacy_display_late_probe(void) {
     if (data) data->release();
     // Unblock AppleImage4 (/defaults expert lock) and IOTimeSyncFamily/clocksyncd (WindowServer).
     yoga_software_aes_probe();
+    dell_hid_start();
     yoga_ethernet_probe();
 }
 

@@ -296,6 +296,45 @@ extra_objects += [eth_late, *eth_bind_objs]
 extra_sources += [eth_abi_path, eth_src]
 print(f'Yoga Ethernet: {len(eth_used)} original bindings, {eth_vt} matches {len(eth_slots)} diversities')
 
+# Use the same pinned collection, source headers and IOHIDDevice layout checker
+# as the original driver build. Nothing from the reference keyboard is linked.
+hid_path = ref / 'hid-device-26C5035r.json'
+hid = json.loads(hid_path.read_text())
+require(hid['kernelcache_sha256'] == ctx['abi']['kernelcache_sha256'] and
+        int(hid['collection_slide'], 16) == slide and int(hid['instance_size'], 16) == 208 and
+        len(hid['slots']) == 334, '26C5035r HID collection')
+hid_out = out / 'dell-hid'
+hid_include = hid_out / 'include/IOKit'
+hid_include.mkdir(parents=True, exist_ok=True)
+family = (tree / 'refer/IOHIDFamily').resolve()
+require(run(['git', '-C', family, 'rev-parse', 'HEAD'], text=True).strip() ==
+        'e31e90a24c27ad6cbe981650d12a1a4124065b03', 'pinned IOHIDFamily source')
+for sub, dest in [('IOHIDFamily', 'hid'), ('IOHIDSystem/IOKit/hidsystem', 'hidsystem')]:
+    if not (hid_include / dest).exists():
+        (hid_include / dest).symlink_to(family / sub)
+hid_src = probe.with_name('DellHid.cpp')
+hid_obj = hid_out / 'DellHid.o'
+compile_cpp(hid_src, hid_obj,
+            ('-I', str(hid_out / 'include'),
+             '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
+             f'-DDELL_HID_SIZE={hid["instance_size"]}'))
+full = builder.read_text()
+hid_recipe = full[full.index('hid_bindings = {'):full.index('hid_late = OUT')]
+hid_recipe = once(hid_recipe, "for hid_object in (SRC / 'NativeHidInput.o', KEYBOARD_DIR / 'KeyboardCover.o'):",
+                  "for hid_object in (dell_obj,):")
+hid_slots = [(int(t, 16), int(d, 16)) for t, d in hid['slots']]
+hc = dict(ctx, dell_obj=hid_obj, hid_abi=hid, hid_slots=hid_slots, OUT=hid_out,
+          hid_pure={i for i, (t, _) in enumerate(hid_slots) if t == ctx['PURE_TARGET']},
+          object_symbols=object_symbols, object_vtable=object_vtable)
+exec(compile(hid_recipe, str(builder), 'exec'), hc)
+require(hc['hid_vtables'] == ['__ZTV12DellThenaHID'], 'just the Dell HID device vtable')
+hid_late = hid_out / 'DellHid.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_DellHid.cpp', hid_obj, hid_late])
+extra_objects += [hid_late, hid_out / 'hid-bindings.o', hid_out / 'hid-addresses.o']
+extra_sources += [hid_path, hid_src, probe.with_name('DellInput.h'), family / 'IOHIDFamily/IOHIDDevice.h']
+print(f"Thena IOHID: {len(hid_slots)} layout checks, {len(hc['hid_bindings'])} original bindings")
+
 archive = out / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 ctx['run'](['xcrun', 'ar', 'rcs', archive, ctx['late'], out / 'original-bindings.o',
@@ -305,7 +344,8 @@ sources = [builder, abi_path, probe, xr_header, driver, compiler, staged, Path(_
            *sorted((tree / 'drivers/GopFramebuffer').glob('*.h')),
            tree / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp']
 sha = ctx['sha']
-report = dict(source_sha256={str(p): sha(p) for p in sources},
+report = dict(hid_layout_entries=len(hid_slots), hid_device_sha256=sha(hid_obj),
+              source_sha256={str(p): sha(p) for p in sources},
               archive_sha256=sha(archive), kernelcache_sha256=ctx['abi']['kernelcache_sha256'],
               generated_abi_sha256=sha(out / 'OriginalLegacyFramebufferABI.h'),
               compiled_object_sha256=sha(ctx['obj']), bindings={n: hex(v) for n, v in ctx['bindings'].items()},
