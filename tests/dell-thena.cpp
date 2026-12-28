@@ -169,7 +169,11 @@ static void packets() {
         delete[] r;
     }
 }
-int main() {
+int runThenaUnitTests() {
     sensors(); transfer(); packets();
     puts("PASS Thena sensor coverage, GENI bounds, HID descriptors and packets");
+    return 0;
 }
+#ifndef THENA_DRIVER_FIXTURE
+int main() { return runThenaUnitTests(); }
+#endif
