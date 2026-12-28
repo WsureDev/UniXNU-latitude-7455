@@ -126,6 +126,7 @@ procedure = [
     "Confirm console text renders through the GOP extent at the first boot."
 ]
 findings = [
+    "The 1713d13 short image excludes the desktop input publication path. Its diagnostic phase ends before the GUI.",
     "The owner saw Hello and a keyboard connection prompt. A later black screen with the power light still on required a forced shutdown. Thermal and display causes remain open.",
     "On 2026-12-28 the Latitude owner captured a live GOP console on 8d46814. Windows EDID on this unit identifies AUO0BA4, 2560x1600 at 301x188 mm. XNU reports 2560x1596 at 10240 bytes per row. Keep exactly the firmware extent even with the 216 dpi hint.",
     "Snapshot 141 reports no validated swaps or copies. A two-plane b3a8 conversion for the pinned NativeMetal layout is a candidate only. No XR10 failure was directly logged on the Dell.",
@@ -143,6 +144,7 @@ next_action = [
     "Verify cooling and the bounded input check before investigating screen blanking or swap counters."
 ]
 evidence = [
+    { kind = "host", reference = "README.md", revision = "1713d13605296b87287da35d55518ccf930f83c0", command = "MM1 verify-bench.sh on the kernel extracted from the ESP archive", result = "The input mask always returns zero. The desktop HID service and monitor are absent." },
     { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Owner saw the setup UI, then a black screen. Snapshot showed one WindowServer execution and zero observed exits." },
     { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner USB-C boot on 2026-12-28, Pocket recording and boot log snapshot 141", result = "Visible console, Yoga FB pending 2560x1596 stride=10240, clients=60 validated=0 copies=0." },
     { kind = "source", reference = "README.md", result = "Owner Windows EDID AUO0BA4, preferred detailed timing 2560x1600, 301x188 mm." }
@@ -163,6 +165,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "The 12fbda9 preflight reached the verified external log writer via the direct middle left USB-C port. It stopped before ordinary root publication.",
     "Snapshot 384 shows verified SHNGROOT at port 2. Latest counters report 47959 root reads, 1649 Data reads and 4726 writes with zero reported errors or failures.",
     "The owner booted 8d46814 from the same direct USB-C enclosure on 2026-12-28. After a hot reset, addressing succeeded on the first attempt, SHNGROOT was accepted and launchd started. The WindowServer loop is downstream.",
     "Owner-provided Stage B console capture on v0.1.0-stage1 shows xHCI init step 4, storage step 2 and zero image reads at the inherited 0x0a000000 controller.",
@@ -184,6 +187,7 @@ next_action = [
     "Keep the tested port and controller. Check root and Data errors over the next GUI test."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "12fbda9f672e9faebf11f4919ed14062cc2f5d65", command = "Owner boot and read-only CRC-verified external snapshot 388 on 2026-12-28", result = "Port 2, JMicron bridge, root header and external log region verified. No launchd or WindowServer." },
     { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "USB-C JMicron root and Data remained available at the last sampled I/O counters." },
     { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner F12 direct USB-C boot on 2026-12-28, snapshot 141", result = "Port 2, tries=1 addrCC=1/0/0, SHNGROOT OK, BSD root disk9s1, root_reads=65147 errors=0, Data reads=3696 writes=11797 failures=0." },
     { kind = "device", reference = "README.md", revision = "87184646a3069f6d6a4b6f1d6e346807f5a67f6d", command = "F12 boot of the original Stage B USB media", result = "Owner capture shows storage step 2, IO reads=0. The patched driver has not run." },
@@ -276,6 +280,7 @@ procedure = [
     "After Dell cooling diagnostics, use the short external preflight only. Inspect verified device flags and reset acknowledgments. Defer any longer experiment until the results are reviewed."
 ]
 findings = [
+    "The first preflight stopped before any GENI access. The follow-up rejects a pre-existing command and requests cancel with bit 2, then abort with bit 1 only for its own stalled transfer.",
     "Windows cached HID capabilities on the owner unit show QTEC0001 6243:0000 ID 1 keyboard at 9 bytes, DELL04F3 04f3:32fb ID 1 mouse at 9 bytes and ID 84 precision input at 29 bytes. No report contents were collected.",
     "Notable board difference: the Yoga input devices use descriptor register 0x1 at addresses 0x15/0x3a/0x2c, while the thena keyboard/touchpad sit at 0x5/0x2c with descriptor register 0x20; only the touchpad address 0x2c coincides.",
     "The touchscreen reports at 0x34 with a zero-based descriptor register on this board (LP #2171354), a different controller than the Yoga Goodix 27C6:0123; treat the DT entry in thena as wrong until probed."
@@ -284,12 +289,14 @@ completion = [
     "Built-in keyboard and touchpad usable in macOS."
 ]
 limits = [
-    "Hardware: NOT RUN for either new version. The previous build reached the setup assistant with no internal keyboard or pointer. No gestures, touchscreen, multimedia controls or new firmware."
+    "Hardware input still untested on 1713d13. The 12fbda9 test did not reach the bus. The earlier GUI lacked usable internal input. No gestures, touchscreen, multimedia controls or new firmware."
 ]
 next_action = [
     "Check per-port transport success and frame counts separately from IOHID publication and actual human input."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "12fbda9f672e9faebf11f4919ed14062cc2f5d65", command = "Owner boot and read-only CRC-verified external snapshot 388 on 2026-12-28", result = "Invalid sensor preflight, stage zero, no input probe or report counts." },
+    { kind = "host", reference = "README.md", revision = "1713d13605296b87287da35d55518ccf930f83c0", command = "bash tests/dell-bench.sh on NAS and MM1", result = "Both modes passed all 23 synthetic lifecycle cases. The bus model covers a busy owner, cancel, abort and a permanently busy master." },
     { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Keyboard and touchpad had no effect on the setup assistant." },
     { kind = "host", reference = "README.md", revision = "c043be7188e0c1124b2a41db0650b2b4fb77d65f", command = "MM1 build-local.sh at the stated revision, macOS 26C5035r", result = "Offline arm64e build and prelink completed with 334 layout checks and 72 original IOHIDDevice bindings. Physical delivery is unverified." },
     { kind = "host", reference = "README.md", revision = "8ebe373ed9bef2e4a377c5784aea6dad319e33f2", command = "bash tests/dell-bench.sh", result = "Early and GUI bench stop conditions exercised in 28 simulated cases under ASan and UBSan on the NAS and MM1. No hardware involved." }
@@ -369,6 +376,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "Snapshot 388 matched v2 control masks 1fff, 07ff, 07ff and 7fff. TRDY gating skipped every status register. The follow-up checks VALID on all 50 points in a single scan before input access.",
     "BIOS 2.17.0 identifies TZ98 as the SoC Tj fan zone. FECI uses I2C6, separate from input. Windows SYS_THERM1 through 7 map to SID 1 channels 4a, 4b, 44, 45, 46, 47 and 48 (hex). No EC field order is assumed. Dell recorded a 4108 RPM processor fan peak on 2026-12-25. A later Windows temperature sample cannot establish the temperature during the macOS black screen.",
     "The direct USB-A test retains the existing DMA assumptions and power sampler in YogaUsbTransport.cpp. Windows enumeration alone does not establish that the controller stays powered after ExitBootServices.",
     "Linux on this board reports working deep suspend with Wi-Fi resume on the Concept kernel, evidence the pmic-glink path is functional; nothing is inherited for macOS yet."
@@ -377,12 +385,14 @@ completion = [
     "Battery percentage visible and stable in macOS."
 ]
 limits = [
-    "No EC or PMIC writes, fan driver, battery reporting or verified thermal protection. Physical TSENS coverage, readings and the SYSTEM_OFF response remain unverified."
+    "No EC or PMIC writes, fan driver, battery reporting or verified thermal protection. The owner observed shutdown after an early stop. Physical temperatures, the full deadline and fan function remain unverified."
 ]
 next_action = [
-    "Check the fan using Dell diagnostics when cool, then qualify TSENS and the bounded stop path. Do not substitute SoC temperature for the board thermistors."
+    "Confirm physical cooling before any new boot. Preserve the distinction between SoC sensors and board thermistors."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "12fbda9f672e9faebf11f4919ed14062cc2f5d65", command = "Owner boot and read-only CRC-verified external snapshot 388 on 2026-12-28", result = "PSCI feature result 0 and a terminal invalid marker after 98387 microseconds. The owner observed shutdown. No actual sensor temperatures or RPM are available for this boot." },
+    { kind = "host", reference = "README.md", revision = "1713d13605296b87287da35d55518ccf930f83c0", command = "bash tests/dell-bench.sh on NAS and MM1", result = "Synthetic readings with TRDY low and all 50 VALID bits complete the short test. Missing points, faults, hot samples and lost coverage stop it." },
     { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Heat and black screen with the power LED on. No measured trip or thermal panic in the available log." },
     { kind = "host", reference = "README.md", revision = "8ebe373ed9bef2e4a377c5784aea6dad319e33f2", command = "bash tests/dell-bench.sh", result = "Early and GUI bench stop conditions exercised in 28 simulated cases under ASan and UBSan on the NAS and MM1. No hardware involved." }
 ]
@@ -402,6 +412,7 @@ procedure = [
     "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "The first on-device short preflight emitted four bank lines and one terminal invalid marker. Legacy zeros are unknown. The new report separates TRDY from per-point coverage.",
     "The 384th valid owner snapshot includes the independent writer at 1489.245733 seconds. A live writer cannot establish a responsive desktop or the time the panel went black.",
     "The CDC console switch (yoga-usb-cdc=1, yoga-early-usb-debug=1) is a Yoga-mechanism that writes through the same DWC3 controller present on this board and is expected to transfer.",
     "All inherited identifiers (yoga-gpu chosen node, yoga-* boot arguments) are SoC-generic names kept for patch compatibility; they do not describe Lenovo-specific behavior."
@@ -410,12 +421,14 @@ completion = [
     "A contributor can reproduce a boot and hand back complete logs through the issue template."
 ]
 limits = [
-    "The existing writer ran on hardware. The new preflight telemetry is host-tested only. Old snapshots have no physical temperature or fan RPM readings."
+    "The legacy stop was recorded on hardware. Per-point telemetry has only been simulated. There is no fan telemetry in this log."
 ]
 next_action = [
     "Confirm that the next container generation is new, inspect its CRC and compare its sensor and input status."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "12fbda9f672e9faebf11f4919ed14062cc2f5d65", command = "Owner boot and read-only CRC-verified external snapshot 388 on 2026-12-28", result = "The first short test has a valid log at generation 388 with no panic flag. The interval starts at 6547105 us and ends at the status timestamp 6645492 us." },
+    { kind = "host", reference = "README.md", revision = "1713d13605296b87287da35d55518ccf930f83c0", command = "Windows Test-BootLog.ps1 plus read-only verification of the unchanged physical log", result = "Verified elapsed time, partial coverage, malformed reports and no inferred temperature from zero." },
     { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Verified snapshot 384 with no panic flag, zero missed saves at tick 740." }
 ]
 
@@ -434,6 +447,7 @@ procedure = [
     "Run the stage1-kernel.yml workflow end-to-end and download the artifact zip for deployment."
 ]
 findings = [
+    "The 1713d13 short image targets only the previously installed 12fbda9 update. A menu rollback goes to that earlier short test.",
     "Offline MM1 builds compile DellBench.cpp as a storage-side unit. The desktop candidate additionally validates the native HID ABI in the display archive. Both keep the established 12-file manifest, template arguments and middle USB-C host address.",
     "Release assets are produced by the same run that builds them: the tag-triggered job uploads latitude-7455-usb-root-esp.zip (176 MB) plus SHA256SUMS, kernel.prelinked.macho, prelink-report.json and a logs tarball to the pre-release; RELEASE-NOTES-STAGE1.md is the bilingual release body.",
     "CI fix: the Mesa build tree was cached but its generated Meson cross file tree/build/mesa-tu-macos27.cross was not, so a cache hit failed with FileNotFoundError on that path (run 49690796962); the cache now stores the cross file and the key moved to latitude-nativemetal-v3 to rebuild the tree once cleanly.",
@@ -446,12 +460,13 @@ completion = [
     "CI produces a sha-verified ESP zip on every push to main."
 ]
 limits = [
-    "The earlier fb5cb64 build reached setup on the owner device. The two new experimental packages were built locally and remain off the physical ESP. No hosted CI run was used for this work."
+    "The early GUI reached setup. The 12fbda9 version stopped on the device before input. The new 1713d13 candidate has only been built and staged locally. No hosted CI run was used for this work."
 ]
 next_action = [
-    "Keep fb5cb64 available for rollback. After hardware cooling checks, use only the hash-pinned preflight package on the verified external enclosure and inspect the new snapshot."
+    "Preserve 12fbda9 as the rollback target. Confirm cooling first, then use only the bounded external diagnostics and verify a new snapshot."
 ]
 evidence = [
+    { kind = "host", reference = "README.md", revision = "1713d13605296b87287da35d55518ccf930f83c0", command = "MM1 build-local.sh, static ARM64 checks and isolated Windows update tests", result = "Kernel 0e96b716, 20 checked kit files. Synthetic update and rollback passed. Corruption and unknown menus were refused." },
     { kind = "host", reference = "README.md", revision = "12fbda9f672e9faebf11f4919ed14062cc2f5d65", command = "MM1 offline build-local.sh followed by Windows staging and rollback tests using a temporary directory", result = "Preflight kernel c2a6d74d, matching manifest and 20 update files. Corrupt fallback, corrupt candidate and unrecognized menus refused." },
     { kind = "host", reference = "README.md", revision = "c043be7188e0c1124b2a41db0650b2b4fb77d65f", command = "MM1 offline build-local.sh and static checks of the resulting arm64e kernel", result = "Input kernel 53c6fdb5, complete symbol map, 334 layout checks, 72 HID bindings. Runtime unqualified." }
 ]
