@@ -17,6 +17,12 @@ static void dell_bootlog_row(const char *line,unsigned n) {
     assert(n>2 && n<=512 && line[0]=='\n' && line[n-1]=='\n');
     trace.append(line,n);
 }
+static unsigned historyWrites,historyStop;
+static void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop) {
+    assert(ms<=120200 && peak>=50 && peak<650 && copy<=ms && stop<=1);
+    if(scenario>=49)assert(key<=submitted[0] && pad<=submitted[1]);
+    ++historyWrites;historyStop=stop;
+}
 static void dell_hid_launch() { assert(armed && ++starts==1); }
 static void IOSleep(unsigned ms) {
     clockUs+=1000u*ms;
@@ -255,6 +261,13 @@ int main(int argc,char **argv) {
             default:assert(false);
         }
         assert(trace.find(string("Thena ")+phase+" ")!=string::npos);
+        if(!shortCheck && !strcmp(phase,"deadline")) {
+            assert(historyWrites && historyStop==1 && trace.find("Thena guard checks=")!=string::npos);
+            assert(checks && thirdPass<=retries && retries<=checks && nearLimit<=checks && longestUs<5000);
+            assert(worstPoint/16<4 && (Thermal::need(worstPoint/16)&(1u<<(worstPoint%16))));
+        }else {
+            assert(!historyStop);
+        }
         assert(clockUs<=uint64_t(runSeconds)*1000000+200000);
         if (scenario==14 || scenario==23 || scenario==22) assert(clockUs==2000 && load(samples)==3);
         if (scenario==19 || scenario==31) assert(clockUs==2000 && load(samples)==4);

@@ -13,7 +13,7 @@ constexpr unsigned limitDC = 650; // deliberately conservative test cutoff, not 
 struct Thermal {
     unsigned version[banks], ctrl[banks], valid[banks], maxDC[banks], trdy, ready;
     static constexpr unsigned maxRounds=3, windowUs=5000;
-    unsigned high, fault, rejected, rounds, reads;
+    unsigned high, fault, rejected, rounds, reads, peakPoint;
     unsigned holes[maxRounds][banks];
     static int decode(uint32_t status) {
         int v = int(status & 0xfff);
@@ -69,9 +69,9 @@ private:
                 if (dc < 50 || dc > 1500) { rejected |= bit; continue; }
                 valid[i] |= 1u<<s;
                 if (unsigned(dc) > maxDC[i]) maxDC[i] = unsigned(dc);
+                if (unsigned(dc)>high) {high=unsigned(dc); peakPoint=16*i+s;}
             }
             if (!missing(i)) ready |= bit;
-            if (maxDC[i] > high) high = maxDC[i];
         }
         for (unsigned i=0; i<banks; ++i) holes[rounds][i]=missing(i);
         ++rounds;

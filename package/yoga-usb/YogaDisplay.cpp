@@ -22,6 +22,9 @@ PE_Video panel;
 unsigned offered, retired, copied, rejected, faults, clients, stage, lastHz;
 unsigned opens, validated, invalidSurfaces, powerEvents, vsyncs, missed;
 unsigned lastPower = UINT32_MAX;
+unsigned bgraMaps, xrMaps, halfMaps, blanks, deferred, synchronizedFrames;
+unsigned fullWrites, partialWrites, unchanged, maxTicks;
+uint64_t writtenBytes;
 bool valid(const PE_Video &v) {
     return v.v_baseAddr && v.v_width && v.v_height && v.v_depth == 32 &&
            !v.v_rotate && v.v_width <= 16384 && v.v_height <= 16384 &&
@@ -40,6 +43,10 @@ extern void yoga_software_aes_probe(void);
 extern void yoga_ethernet_probe(void);
 extern void dell_hid_start(void);
 extern void dell_gop_copy(void);
+extern void dell_bootlog_row(const char *,unsigned);
+void dell_frame_source(bool,bool);
+void dell_frame_sync(bool);
+void dell_display_status(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
 
@@ -184,7 +191,9 @@ void native_legacy_pm_observed(unsigned event, IOReturn rc, unsigned long ordina
     if (count(powerEvents) <= 8)
         IOLog("Yoga FB: pm event=%u ordinal=%lu result=%x\n", event, ordinal, (unsigned)rc);
 }
-void native_legacy_frame_observed(unsigned,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) {}
+void native_legacy_frame_observed(unsigned kind,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) {
+    if (kind==1) count(blanks);
+}
 void native_legacy_frame_colors_observed(const uint32_t *,const uint64_t *,uint64_t) {}
 void native_legacy_swap_validation_observed(bool ok,unsigned why,const void *,const void *) {
     if (ok) count(validated);
@@ -196,7 +205,27 @@ void native_legacy_surface_rejected(uint64_t w, uint64_t h, uint32_t fmt, uint32
         IOLog("Yoga FB: rejected surface %llux%llu fmt=%x planes=%u stride=%llu allocation=%llu bytes=%llu\n",
               w, h, fmt, planes, stride, allocation, bytes);
 }
-void native_legacy_copy_timing_observed(uint64_t,uint64_t) {}
+void dell_frame_source(bool xr10,bool half) { count(xr10 ? xrMaps : (half ? halfMaps : bgraMaps)); }
+void dell_frame_sync(bool complete) { count(complete ? synchronizedFrames : deferred); }
+void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
+    const uint64_t visible=uint64_t(panel.v_width)*panel.v_height*4;
+    if(!bytes) count(unchanged);
+    else if(bytes==visible) count(fullWrites);
+    else count(partialWrites);
+    __atomic_fetch_add(&writtenBytes,bytes,__ATOMIC_RELAXED);
+    if (ticks>sample(maxTicks)) __atomic_store_n(&maxTicks,unsigned(ticks>UINT32_MAX?UINT32_MAX:ticks),__ATOMIC_RELAXED);
+}
+// Console handoff can suppress IOLog at the first validated swap. Emit one
+// numeric row per normal log tick. A blank transfer is not a UI surface.
+void dell_display_status(void) {
+    char text[320];
+    const int n=snprintf(text,sizeof text,
+        "\nThena video full=%u partial=%u same=%u blank=%u bgra=%u xr10=%u half=%u ready=%u waits=%u bytes=%llu max_ticks=%u faults=%u\n",
+        sample(fullWrites),sample(partialWrites),sample(unchanged),sample(blanks),
+        sample(bgraMaps),sample(xrMaps),sample(halfMaps),sample(synchronizedFrames),sample(deferred),
+        (unsigned long long)__atomic_load_n(&writtenBytes,__ATOMIC_RELAXED),sample(maxTicks),sample(faults));
+    if (n>0 && n<int(sizeof text)) dell_bootlog_row(text,unsigned(n));
+}
 void native_legacy_retirement_observed(IOService *) { count(retired); }
 void native_legacy_gpu_fallback_observed(int) { count(faults); }
 void native_legacy_vsync_observed(unsigned event,unsigned hz) {

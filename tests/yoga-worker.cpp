@@ -8,6 +8,7 @@ extern "C" unsigned yoga_paced_opens(void) { return 23; }
 extern "C" void dell_bench_verify(void) {}
 extern "C" void dell_bench_start(void) {}
 extern "C" void dell_bench_status(void) {}
+extern "C" void dell_display_status(void) {}
 
 static unsigned displayReports, powerReports, pulses;
 extern "C" {

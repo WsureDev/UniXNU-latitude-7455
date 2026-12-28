@@ -1,0 +1,134 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -10,7 +10,8 @@
+ #include "NativeLatchSchedule.h"
+ #include "NativeScanReturn.h"
+ #include "NativeSnapshotPin.h"
+-#include "NativeTimedPresent.h"
++#include "NativeTimedPresent.h"
++#include "DellFrame.h"
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IOWorkLoop.h>
+@@ -445,7 +446,8 @@
+ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     OSDeclareDefaultStructors(NativeLegacyDisplay)
+     IOMemoryMap *bootMapping=nullptr;
+-    void *shadow=nullptr;uint64_t shadowBytes=0;bool shadowValid=false;
++    void *shadow=nullptr;uint64_t shadowBytes=0;bool shadowValid=false;
++    unsigned dellPowerEpoch=1,dellPaintEpoch=0;
+     bool primary=false;
+     bool logicalPM=false;
+     bool transferred=false;
+@@ -719,7 +721,18 @@
+ #endif
+     }
+     void startDirect() {
+-        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
++        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
++        // Dell keeps firmware scanout. Reuse the display's own gated fence
++        // retry and cancellation paths without starting any direct DPU path.
++        if(primary && mode<2) {
++            IOWorkLoop *loop=getWorkLoop();
++            if(loop && !fenceTimer) {
++                fenceTimer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired);
++                if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)
++                    OSSafeReleaseNULL(fenceTimer);
++            }
++            return;
++        }
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+         mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+@@ -1366,7 +1379,11 @@
+         };
+         if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
+     }
+-    void free() override {stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
++    void free() override {
++        stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;
++        if(shadow){IOFreeAligned(shadow,(vm_size_t)shadowBytes);shadow=nullptr;shadowBytes=0;}
++        OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();
++    }
+     void stop(IOService *provider) override {
+         stopVsync();
+         transferred=false;for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
+@@ -1476,7 +1493,8 @@
+     }
+     IOReturn setPowerState(unsigned long ordinal,IOService *device) override {
+         if(!logicalPM)return IOMobileFramebufferLegacy::setPowerState(ordinal,device);
+-        if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
++        if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
++        __atomic_add_fetch(&dellPowerEpoch,1u,__ATOMIC_RELEASE);
+         native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
+         IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
+         native_legacy_pm_observed(4,status,ordinal);return status;
+@@ -1596,7 +1614,17 @@
+         if(!gpuBypass) {
+             if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+         }
+-        noteSurface(surface,memory);
++        // A scheduled swap can precede GPU completion. Defer before the
++        // first CPU read. A busy query keeps the same validated queue head.
++        if(!directOn && !gpuBypass && dellPanelSize(width,height)) {
++            if(!fenceTimer || !&native_adreno_fences_detail) {
++                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
++            }
++            const bool complete=gpuWrote(request);
++            dell_frame_sync(complete);
++            if(!complete)return;
++        }
++        noteSurface(surface,memory);
+         const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
+         const bool half=nativeHalf(format,planes);
+         if(half) {
+@@ -1677,7 +1705,38 @@
+         if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+-        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        dell_frame_source(xr10,half);
++        if(!directOn && !half && dellPanelSize(width,height)) {
++            if(!shadow && !shadowBytes) {
++                shadowBytes=length;
++                shadow=IOMallocAligned((vm_size_t)length,16384);
++                shadowValid=false;
++            }
++            if(shadow && shadowBytes==length) {
++                if(!native_legacy_prepare_scanout()) {
++                    OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
++                }
++                const unsigned generation=__atomic_load_n(&dellPowerEpoch,__ATOMIC_ACQUIRE);
++                uint64_t begin;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(begin));
++                const uint64_t writes=dellCopyChanged(
++                    reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,
++                    reinterpret_cast<const void *>(source->getVirtualAddress()),allocation,sourceStride,width,height,
++                    shadow,shadowBytes,shadowValid && generation==dellPaintEpoch,xr10);
++                if(writes!=UINT64_MAX) {
++                    __asm__ volatile("dsb sy" ::: "memory");
++                    uint64_t end;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(end));
++                    native_legacy_copy_timing_observed(end-begin,writes);
++                    dellPaintEpoch=generation;shadowValid=true;
++                    OSSafeReleaseNULL(source);transferred=true;
++                    countFormat(xr10?9:8);obsPath(xr10?5:4);
++                    native_legacy_transfer_observed(kIOReturnSuccess,request,length);
++                    finishTransfer(request,false,mach_absolute_time());
++                    return;
++                }
++                shadowValid=false;
++            }
++        }
+         if(half) {
+             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+@@ -1803,7 +1862,8 @@
+     // request (finishGpuSwap), a request the family cancelled is no longer its queue's head, so nothing completes twice and the next
+     // frame is not held behind the cancelled one. The family only logs the result; the slot used to be a guard that panicked.
+     bool cancelSwapsAfterTimeout() override {
+-        native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
++        native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
++        shadowValid=false;
+         disarmFenceWatch();
+         if(fenceTimer)fenceTimer->cancelTimeout();
+         if(latchTimer)latchTimer->cancelTimeout();

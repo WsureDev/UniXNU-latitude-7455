@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Reuse the pinned sheng display ABI recipe and build only the Yoga backend."""
+import hashlib
 import json
+import subprocess
 import os
 from pathlib import Path
 import sys
@@ -44,7 +46,15 @@ def once(source, old, new):
         raise SystemExit('Unexpected Yoga display source: ' + old)
     return source.replace(old, new)
 
-body = once(gop.read_text(), 'IOService *display=OSDynamicCast(IOService,object);', """
+# Only the private staged copy of GopFramebuffer 2bb3503 is changed.
+frame_header = probe.with_name('DellFrame.h')
+frame_patch = probe.with_name('dell-frame.patch')
+if hashlib.sha256(gop.read_bytes()).hexdigest() != '59b4473102808d2ccf8e946d35e813e251f94c0de42fba6de97859c4b9641643':
+    raise SystemExit('Unexpected GopFramebuffer source for Dell scanout')
+(stage / frame_header.name).write_bytes(frame_header.read_bytes())
+staged.write_bytes(gop.read_bytes())
+subprocess.run(['patch', '-s', '-f', '-F', '0', '-p1', '-i', str(frame_patch)], cwd=stage, check=True)
+body = once(staged.read_text(), 'IOService *display=OSDynamicCast(IOService,object);', """
         bool fallback=false;
         if(!object && (loaded==kOSReturnSuccess || loaded==kOSKextReturnStartStopError)) {
             fallback=true;
@@ -139,7 +149,6 @@ sdk = ctx['sdk']
 llvm = ctx['llvm']
 
 import struct
-import subprocess
 
 
 def object_symbols(data):
@@ -340,7 +349,7 @@ archive.unlink(missing_ok=True)
 ctx['run'](['xcrun', 'ar', 'rcs', archive, ctx['late'], out / 'original-bindings.o',
             out / 'original-addresses.o', out / 'LegacyDisplayProbe.o', out / 'LegacyDisplaySupport27.o',
             *extra_objects])
-sources = [builder, abi_path, probe, xr_header, driver, compiler, staged, Path(__file__).resolve(), *extra_sources,
+sources = [builder, abi_path, probe, xr_header, frame_header, frame_patch, driver, compiler, staged, Path(__file__).resolve(), *extra_sources,
            *sorted((tree / 'drivers/GopFramebuffer').glob('*.h')),
            tree / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp']
 sha = ctx['sha']

@@ -15,6 +15,7 @@ extern "C" void yoga_bootlog_putc(char);
 extern "C" uint64_t xhci_now_us(void);
 extern "C" void dell_bootlog_row(const char *,unsigned);
 extern "C" void dell_hid_launch(void);
+extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
 
 namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
@@ -106,6 +107,7 @@ static inline void inc(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);
 // Both USB validation and the late display callback can finish first.
 // Only the thread that observes the second prerequisite starts IOHID.
 static unsigned joined, bridgeStage, monitoring, stopping;
+static unsigned checks, retries, thirdPass, nearLimit, longWindows, longestUs, worstPoint;
 static uint64_t firstCopyUs, publishedUs;
 static unsigned acceptedActive[Ports], afterCopy[Ports], refused[Ports];
 static void signalReady(unsigned bit) {
@@ -142,10 +144,28 @@ static void bridgeStatus() {
     if (n>0 && n<int(sizeof line)) dell_bootlog_row(line,unsigned(n));
 }
 
+// Aggregate health of completed acquisitions, independent of console output.
+// Keep urgent shutdown free of disk I/O and extra diagnostic work.
+static void coolingStatus(const char *phase) {
+    char text[192];
+    const unsigned point=load(worstPoint);
+    const int n=snprintf(text,sizeof text,
+        "\nThena guard checks=%u retry=%u third=%u near=%u slow=%u longest_us=%u bank=%u point=%u\n",
+        load(checks),load(retries),load(thirdPass),load(nearLimit),load(longWindows),load(longestUs),point/16,point%16);
+    if(n>0 && n<int(sizeof text)) dell_bootlog_row(text,unsigned(n));
+    const unsigned stop=phase[0]=='d'?1u:0u;
+    const uint64_t copy=__atomic_load_n(&firstCopyUs,__ATOMIC_ACQUIRE);
+    dell_boot_trail(relativeMillis(xhci_now_us()),load(maxDC),load(afterCopy[0]),load(afterCopy[1]),
+                    relativeMillis(copy),stop);
+}
+
 // Aggregate statistics only, never raw reports, text, coordinates or modifiers.
 // Use the same independent channel as the boot log writer after console handoff.
 static void status(const char *phase) {
-    if (!shortCheck && load(monitoring)) bridgeStatus();
+    if (!shortCheck && load(monitoring)) {
+        if (phase[0]=='r' || phase[0]=='d') coolingStatus(phase);
+        bridgeStatus();
+    }
     char line[224];
     int n=snprintf(line,sizeof line,
         "\nThena %s short=%u temp_dC=%u peak_dC=%u samples=%u bus=%u hw=%u hid=%u frames=%u/%u sent=%u/%u drop=%u\n",
@@ -190,7 +210,7 @@ static bool measure(bool log) {
             t.sample(thermalIO);
         }
         now=xhci_now_us();
-        if (t.high>load(maxDC)) set(maxDC,t.high);
+        if (t.high>load(maxDC)) {set(worstPoint,t.peakPoint); set(maxDC,t.high);}
         inc(samples);
     } while (t.retryable() && now<until && now-start<Thermal::windowUs);
     set(latest,t.high);
@@ -199,6 +219,14 @@ static bool measure(bool log) {
     const uint64_t elapsed=now-start;
     const bool expired=elapsed>=Thermal::windowUs || now>=until;
     const bool ok=t.safe() && !expired;
+    if (ok && !shortCheck) {
+        if(t.rounds>1)inc(retries);
+        if(t.rounds>2)inc(thirdPass);
+        if(t.high>=630)inc(nearLimit);
+        if(elapsed>=4000)inc(longWindows);
+        if(elapsed>load(longestUs))set(longestUs,unsigned(elapsed));
+        inc(checks);
+    }
     // Never block a desktop thermal stop on console output or a disk flush.
     if (log || (!ok && (shortCheck || !load(monitoring)))) {
         for (unsigned i=0; i<banks; ++i)

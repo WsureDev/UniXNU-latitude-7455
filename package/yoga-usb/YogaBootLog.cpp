@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
+#include "DellHistory.h"
 
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_status(void);
+extern "C" void dell_display_status(void);
+extern "C" int dell_video_quiet(void);
+extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
 
 extern "C" void yoga_bootlog_putc(char);
 extern "C" void dell_bootlog_row(const char *,unsigned);
@@ -39,6 +43,17 @@ uint8_t *transfer;
 uint64_t total;
 uint64_t earlyDropped;
 uint64_t nextSequence = 1;
+uint64_t firstSequence;
+bool quietVideo;
+DellHistory::Row history[2];
+void trail(const DellHistory::Row &r)
+{
+    char text[168];
+    const int n=snprintf(text,sizeof text,
+        "\nThena trail first=%llu ms=%u peak=%u key=%u pad=%u copy=%u stop=%u\n",
+        (unsigned long long)r.first,r.ms,r.peak,r.key,r.pad,r.copy,r.stop);
+    if (n>0 && n<int(sizeof text)) dell_bootlog_row(text,unsigned(n));
+}
 uint64_t lastSaved;
 bool ready;
 bool panicSaved;
@@ -122,6 +137,7 @@ bool validSnapshot(uint32_t slot, const Snapshot &old)
 {
     if (memcmp(old.magic, "YOGASNP1", 8) || !old.sequence || old.sequence == UINT64_MAX ||
         !old.bytes || old.bytes > kLogBytes || old.bytes > old.total) return false;
+    DellHistory::Reader incoming={};
     uint32_t crc = UINT32_MAX;
     for (uint32_t offset = 0; offset < old.bytes; offset += kChunkBytes) {
         const uint32_t bytes = old.bytes - offset < kChunkBytes ? old.bytes - offset : kChunkBytes;
@@ -129,8 +145,12 @@ bool validSnapshot(uint32_t slot, const Snapshot &old)
             return false;
         }
         crc = crcUpdate(crc, transfer, bytes);
+        if(old.total==old.bytes)incoming.feed(transfer,bytes,old.sequence);
     }
-    return ~crc == old.crc;
+    if (~crc!=old.crc) return false;
+    history[0]=incoming.slots[0];
+    history[1]=incoming.slots[1];
+    return true;
 }
 
 // Only the sampler writes progress. A single word keeps report and phase
@@ -188,6 +208,7 @@ void worker(void *, wait_result_t)
         // Keep two-second coverage through the first two slow reports.
         if (tick <= 112 || tick % 4 == 0) {
             writerStage(tick, 1);
+            dell_display_status();
             dell_bench_status();
             if (tick >= 60) checkpoint(tick, failures, elapsed);
             const uint64_t start = xhci_now_us();
@@ -255,8 +276,20 @@ extern "C" void dell_bootlog_row(const char *line, unsigned n)
     for (unsigned i=1; i<n; ++i) storeByte(pos++,line[i]);
 }
 
-// Use the same counter throughout boot, independent of CPU speed. Keep the
-// console itself untouched. No formatting calls or allocation on this path.
+extern "C" void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop)
+{
+    const DellHistory::Row row={firstSequence,ms,peak,key,pad,copy,stop};
+    if(row.valid(firstSequence))trail(row);
+}
+
+// Capture first. The XNU hook can skip normal video glyph rendering after
+// the log writer starts. Never suppress serial, debugger or early output.
+extern "C" int dell_video_quiet(void)
+{
+    return __atomic_load_n(&quietVideo,__ATOMIC_ACQUIRE) ? 1:0;
+}
+
+// Use one timebase across CPU frequencies, without allocations.
 extern "C" void yoga_bootlog_putc(char value)
 {
     if (!value || value == '\r') return;
@@ -368,12 +401,20 @@ extern "C" void yoga_bootlog_start(void)
             nextSequence = old.sequence + 1;
         }
     }
+    firstSequence=nextSequence;
+    for (const auto &row : history)
+        if (row.valid(firstSequence-1)) trail(row);
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     printf("Yoga boot log: verified external log region\n");
     dell_bench_start();
     thread_t thread;
+    const bool recorded=lastSaved!=0;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);
+        if(recorded) {
+            printf("Thena: USB log active. Loading macOS. Text pauses here. 120 s total.\n");
+            __atomic_store_n(&quietVideo,true,__ATOMIC_RELEASE);
+        }
     } else {
         printf("Yoga boot log: could not start the snapshot worker\n");
     }
@@ -391,5 +432,6 @@ extern "C" bool yoga_bootlog_ready(void)
 
 extern "C" bool yoga_bootlog_panic(void)
 {
+    __atomic_store_n(&quietVideo,false,__ATOMIC_RELEASE);
     return save(true);
 }
