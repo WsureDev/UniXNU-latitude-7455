@@ -82,7 +82,7 @@ evidence = []
 
 [[area]]
 id = "cpu"
-status = "planned"
+status = "device-verified"
 components = ["ArmCpu", "ArmDTPlatform"]
 paths = ["package/yoga-usb/YogaTelemetry.h", "patches/xnu/yoga-launch-progress.patch", "board.toml", "feeds.toml", "dts/latitude_7455.dts", "configs/latitude_7455_macos_defconfig", "patches/xnu/hamoa*", "patches/armcpu/**"]
 inputs = [
@@ -95,22 +95,25 @@ procedure = [
     "Apply patches/armcpu/hamoa-12-cpu.patch before the kernel build in CI (done by stage1-kernel.yml)."
 ]
 findings = [
+    "The owner log reports PSCI 12/12 by 2.50 s. At 71.27 s the up, timer and IPI masks are all 0xfff with sched=1.",
     "The CPU topology, GICv3 base 0x17000000, redistributors 0x17080000 (stride 0x40000) and the 19.2 MHz timebase are identical to the Yoga Slim 7x because both boards are the same hamoa SoC; the only known difference between X1E-80-100 and X1E-78-100 is the frequency bin."
 ]
 completion = [
     "12 CPUs online with IPIs working, confirmed from a real boot log or hw.ncpu output on hardware."
 ]
 limits = [
-    "Hardware: NOT RUN. Cluster release timing and the timebase-hz=24000000 kernel-argument quirk are unverified on X1E-80-100."
+    "Only startup, timer and IPI coverage are confirmed. Idle state, timebase translation accuracy and frequency control remain unverified."
 ]
 next_action = [
-    "Verify online core count and scheduler ticks from the first hardware boot log."
+    "Compare idle and clock counters only after the cooling checks."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "12 CPUs running, up=timer=ipi=0xfff and sched=1." }
+]
 
 [[area]]
 id = "display"
-status = "planned"
+status = "device-verified"
 components = ["GopFramebuffer"]
 paths = ["patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "package/yoga-usb/YogaXr10.h", "tests/yoga-xr10.cpp", "scripts/build-yoga-display.py", "dts/latitude_7455.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch"]
 inputs = [
@@ -123,6 +126,7 @@ procedure = [
     "Confirm console text renders through the GOP extent at the first boot."
 ]
 findings = [
+    "The owner saw Hello and a keyboard connection prompt. A later black screen with the power light still on required a forced shutdown. Thermal and display causes remain open.",
     "On 2026-12-28 the Latitude owner captured a live GOP console on 8d46814. Windows EDID on this unit identifies AUO0BA4, 2560x1600 at 301x188 mm. XNU reports 2560x1596 at 10240 bytes per row. Keep exactly the firmware extent even with the 216 dpi hint.",
     "Snapshot 141 reports no validated swaps or copies. A two-plane b3a8 conversion for the pinned NativeMetal layout is a candidate only. No XR10 failure was directly logged on the Dell.",
     "On Linux the dp_aux_backlight device exists with max_brightness 0 (brightness broken, LP #2159387 family); Stage 1 does not attempt backlight control, and GopFramebuffer scanout does not depend on it.",
@@ -133,12 +137,13 @@ completion = [
     "vc-text=1 console visible and legible on the internal panel at the first boot."
 ]
 limits = [
-    "The owner observed the console. Desktop and XR10 scanout remain untested. No brightness control, DPU mode-set or touch digitizer in Stage 1."
+    "The GOP console and Hello were observed. Brightness, stable operation, hardware composition and XR10 conversion remain unverified."
 ]
 next_action = [
-    "Check for a stable WindowServer, first GOP copy, validated swaps, any XR10 or rejected surface diagnostics and a visible interface."
+    "Verify cooling and the bounded input check before investigating screen blanking or swap counters."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Owner saw the setup UI, then a black screen. Snapshot showed one WindowServer execution and zero observed exits." },
     { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner USB-C boot on 2026-12-28, Pocket recording and boot log snapshot 141", result = "Visible console, Yoga FB pending 2560x1596 stride=10240, clients=60 validated=0 copies=0." },
     { kind = "source", reference = "README.md", result = "Owner Windows EDID AUO0BA4, preferred detailed timing 2560x1600, 301x188 mm." }
 ]
@@ -158,6 +163,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "Snapshot 384 shows verified SHNGROOT at port 2. Latest counters report 47959 root reads, 1649 Data reads and 4726 writes with zero reported errors or failures.",
     "The owner booted 8d46814 from the same direct USB-C enclosure on 2026-12-28. After a hot reset, addressing succeeded on the first attempt, SHNGROOT was accepted and launchd started. The WindowServer loop is downstream.",
     "Owner-provided Stage B console capture on v0.1.0-stage1 shows xHCI init step 4, storage step 2 and zero image reads at the inherited 0x0a000000 controller.",
     "After changing the reader, Windows on the same Latitude 7455 enumerated 067b:2731 directly on the QCOM0D08 root hub at 0x0a400000. XNU access is unverified.",
@@ -178,6 +184,7 @@ next_action = [
     "Keep the tested port and controller. Check root and Data errors over the next GUI test."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "USB-C JMicron root and Data remained available at the last sampled I/O counters." },
     { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner F12 direct USB-C boot on 2026-12-28, snapshot 141", result = "Port 2, tries=1 addrCC=1/0/0, SHNGROOT OK, BSD root disk9s1, root_reads=65147 errors=0, Data reads=3696 writes=11797 failures=0." },
     { kind = "device", reference = "README.md", revision = "87184646a3069f6d6a4b6f1d6e346807f5a67f6d", command = "F12 boot of the original Stage B USB media", result = "Owner capture shows storage step 2, IO reads=0. The patched driver has not run." },
     { kind = "device", reference = "README.md", revision = "5a7f32be72a1b7679b366f1d7a31a38ba9ec041c", command = "Owner F12 boot via middle USB-C dock, 2026-12-28", result = "Owner photographs 012-015 show xHCI init step 4, storage step 2, port 0, speed 0, IO reads 0 on USB-A." },
@@ -204,6 +211,7 @@ procedure = [
     "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py and package kernel.macho.gpuaddon with the corresponding owner trust cache."
 ]
 findings = [
+    "Owner snapshot 384 records one WindowServer exec and no abort. The last framebuffer sample precedes visible Hello. No scanout pixel format is established by that sample.",
     "Owner snapshot 141 on 2026-12-28 shows Adreno selftest st=0x0, five addon files installed and WindowServer opening AGXAccelerator type 16711 successfully. Fourteen WindowServer processes aborted with signal 6. The precise userspace assertion is unknown.",
     "On the Yoga Slim 7x, ccmd16 recorded the same abort loop and a workaround for Metal format 550 in 9a5a6e7. Try the import aliases and b3a8 CPU conversion on the Dell without changing GPU interrupt routing, PM4 fast paths or USB.",
     "The Latitude USB-A test changes only the storage controller and diagnostics in YogaUsbTransport.cpp. Its GPU probe remains unchanged and the original boot failure did not validate GPU bring-up.",
@@ -217,9 +225,10 @@ limits = [
     "GPU self-test and client open succeeded on the owner device. Actual hardware composition and a stable desktop remain unverified. Keep the Dell firmware private."
 ]
 next_action = [
-    "Compare WindowServer exit cadence and swap counters with snapshot 141. Check for GPU faults and root I/O errors."
+    "Do not infer hardware acceleration from the setup screen. Collect later swap telemetry after cooling and input validation."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "WindowServer opened type 16711 and the owner saw Hello. No claim about GPU rendering or sustained stability." },
     { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner 2026-12-28 USB-C snapshot 141", result = "WindowServer PIDs 105 through 608, 14 exits status 0x6 reason 2:6, no successful display swap." },
     { kind = "source", reference = "https://github.com/ccmd16/UniXNU-yoga-slim7x/blob/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5/porting.toml#L155", result = "The Yoga reference reports format 550 and 1039 b3a8 swaps with no abort on 9a5a6e7. This is separate hardware." }
 ]
@@ -254,19 +263,20 @@ evidence = []
 
 [[area]]
 id = "input"
-status = "planned"
+status = "host-verified"
 components = []
-paths = ["package/*Input*"]
+paths = ["package/yoga-usb/DellInput.h", "package/yoga-usb/DellGeni.h", "package/yoga-usb/DellBench.cpp", "package/yoga-usb/DellHid.cpp", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "tests/dell-*"]
 inputs = [
     "HID-over-I2C keyboard at i2c0 0x5 (descriptor register 0x20) and touchpad at i2c0 0x2c (descriptor register 0x20); touchscreen at i2c8 physical address 0x34, VID:PID 1FD2:B011."
 ]
 configuration = [
-    "No input drivers are included in Stage 1; the keyboard/touchpad bring-up reuses the shared X1E I2C-HID approach from the Yoga baseline with thena addresses."
+    "QUP0 SE0, HID register 0x20, active-low TLMM67 and TLMM3. The bounded driver exposes a keyboard and a relative pointer. The short check does not register either device in macOS."
 ]
 procedure = [
-    "Once hardware logs exist, add the i2c0 nodes with the thena addresses to the Stage 1+ DTS and re-run CI."
+    "After Dell cooling diagnostics, use the short external preflight only. Inspect verified device flags and reset acknowledgments. Defer any longer experiment until the results are reviewed."
 ]
 findings = [
+    "Windows cached HID capabilities on the owner unit show QTEC0001 6243:0000 ID 1 keyboard at 9 bytes, DELL04F3 04f3:32fb ID 1 mouse at 9 bytes and ID 84 precision input at 29 bytes. No report contents were collected.",
     "Notable board difference: the Yoga input devices use descriptor register 0x1 at addresses 0x15/0x3a/0x2c, while the thena keyboard/touchpad sit at 0x5/0x2c with descriptor register 0x20; only the touchpad address 0x2c coincides.",
     "The touchscreen reports at 0x34 with a zero-based descriptor register on this board (LP #2171354), a different controller than the Yoga Goodix 27C6:0123; treat the DT entry in thena as wrong until probed."
 ]
@@ -274,12 +284,16 @@ completion = [
     "Built-in keyboard and touchpad usable in macOS."
 ]
 limits = [
-    "Hardware: NOT RUN. Stage 1 targets console output only."
+    "Hardware: NOT RUN for either new version. The previous build reached the setup assistant with no internal keyboard or pointer. No gestures, touchscreen, multimedia controls or new firmware."
 ]
 next_action = [
-    "Collect the report descriptors for keyboard@5 and touchpad@2c from a Linux dump to prepare the first input patch."
+    "Check per-port transport success and frame counts separately from IOHID publication and actual human input."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Keyboard and touchpad had no effect on the setup assistant." },
+    { kind = "host", reference = "README.md", revision = "c043be7188e0c1124b2a41db0650b2b4fb77d65f", command = "MM1 build-local.sh at the stated revision, macOS 26C5035r", result = "Offline arm64e build and prelink completed with 334 layout checks and 72 original IOHIDDevice bindings. Physical delivery is unverified." },
+    { kind = "host", reference = "README.md", revision = "8ebe373ed9bef2e4a377c5784aea6dad319e33f2", command = "bash tests/dell-bench.sh", result = "Early and GUI bench stop conditions exercised in 28 simulated cases under ASan and UBSan on the NAS and MM1. No hardware involved." }
+]
 
 [[area]]
 id = "network"
@@ -344,7 +358,7 @@ evidence = []
 id = "power"
 status = "planned"
 components = []
-paths = ["package/yoga-usb/YogaTelemetry.h", "package/yoga-usb/YogaUsbTransport.cpp", "package/*Power*"]
+paths = ["package/yoga-usb/YogaTelemetry.h", "package/yoga-usb/YogaUsbTransport.cpp", "package/yoga-usb/DellSensors.h", "package/yoga-usb/DellBench.cpp", "tests/dell-*", "package/*Power*"]
 inputs = [
     "Battery and charging managed through pmic-glink and the ADSP; USB-C PD observed at 29-32 W on both ports in the field notes."
 ]
@@ -355,6 +369,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "BIOS 2.17.0 identifies TZ98 as the SoC Tj fan zone. FECI uses I2C6, separate from input. Windows SYS_THERM1 through 7 map to SID 1 channels 4a, 4b, 44, 45, 46, 47 and 48 (hex). No EC field order is assumed. Dell recorded a 4108 RPM processor fan peak on 2026-12-25. A later Windows temperature sample cannot establish the temperature during the macOS black screen.",
     "The direct USB-A test retains the existing DMA assumptions and power sampler in YogaUsbTransport.cpp. Windows enumeration alone does not establish that the controller stays powered after ExitBootServices.",
     "Linux on this board reports working deep suspend with Wi-Fi resume on the Concept kernel, evidence the pmic-glink path is functional; nothing is inherited for macOS yet."
 ]
@@ -362,12 +377,15 @@ completion = [
     "Battery percentage visible and stable in macOS."
 ]
 limits = [
-    "Hardware: NOT RUN."
+    "No EC or PMIC writes, fan driver, battery reporting or verified thermal protection. Physical TSENS coverage, readings and the SYSTEM_OFF response remain unverified."
 ]
 next_action = [
-    "Record the pmic-glink battery endpoints from a Linux dump as reference material."
+    "Check the fan using Dell diagnostics when cool, then qualify TSENS and the bounded stop path. Do not substitute SoC temperature for the board thermistors."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Heat and black screen with the power LED on. No measured trip or thermal panic in the available log." },
+    { kind = "host", reference = "README.md", revision = "8ebe373ed9bef2e4a377c5784aea6dad319e33f2", command = "bash tests/dell-bench.sh", result = "Early and GUI bench stop conditions exercised in 28 simulated cases under ASan and UBSan on the NAS and MM1. No hardware involved." }
+]
 
 [[area]]
 id = "diagnostics"
@@ -381,9 +399,10 @@ configuration = [
     "tools/read-yoga-boot-log.py decodes kernel-boot-log.bin; tools/capture-yoga-cdc.ps1 captures the early USB CDC console inherited from the baseline."
 ]
 procedure = [
-    "Ask every hardware tester to attach: a photo of the first console frame, EFI/UniXNU/yoga-boot.log and the kernel-boot-log.bin from the data volume."
+    "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "The 384th valid owner snapshot includes the independent writer at 1489.245733 seconds. A live writer cannot establish a responsive desktop or the time the panel went black.",
     "The CDC console switch (yoga-usb-cdc=1, yoga-early-usb-debug=1) is a Yoga-mechanism that writes through the same DWC3 controller present on this board and is expected to transfer.",
     "All inherited identifiers (yoga-gpu chosen node, yoga-* boot arguments) are SoC-generic names kept for patch compatibility; they do not describe Lenovo-specific behavior."
 ]
@@ -391,12 +410,14 @@ completion = [
     "A contributor can reproduce a boot and hand back complete logs through the issue template."
 ]
 limits = [
-    "No diagnostics have run on real hardware."
+    "The existing writer ran on hardware. The new preflight telemetry is host-tested only. Old snapshots have no physical temperature or fan RPM readings."
 ]
 next_action = [
-    "First field boot attempt with log collection."
+    "Confirm that the next container generation is new, inspect its CRC and compare its sensor and input status."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "Verified snapshot 384 with no panic flag, zero missed saves at tick 740." }
+]
 
 [[area]]
 id = "packaging"
