@@ -12,7 +12,9 @@ constexpr unsigned limitDC = 650; // deliberately conservative test cutoff, not 
 
 struct Thermal {
     unsigned version[banks], ctrl[banks], valid[banks], maxDC[banks], trdy, ready;
-    unsigned high, fault, rejected;
+    static constexpr unsigned maxRounds=3, windowUs=5000;
+    unsigned high, fault, rejected, rounds, reads;
+    unsigned holes[maxRounds][banks];
     static int decode(uint32_t status) {
         int v = int(status & 0xfff);
         return (v & 0x800) ? v - 0x1000 : v;
@@ -26,31 +28,44 @@ struct Thermal {
     unsigned missing(unsigned i) const { return need(i)&~valid[i]; }
     bool complete() const { return !fault && !rejected && ready == 15u && high; }
     bool safe() const { return complete() && high < limitDC; }
-    bool retryable() const { return !fault && !rejected && ready != 15u && high < limitDC; }
+    bool retryable() const { return rounds && rounds<maxRounds && !fault && !rejected && ready != 15u && high < limitDC; }
 
+    // Only within a single timed acquisition. Never borrow a valid bit
+    // or a temperature from an earlier guard or a previous boot.
     template<class Io> void sample(Io &io) {
-        *this = {}; // Never join partial scans or reuse a stale temperature.
+        *this = {};
+        readMissing(io);
+    }
+    template<class Io> void retry(Io &io) {
+        if (retryable()) readMissing(io);
+    }
+
+private:
+    template<class Io> void readMissing(Io &io) {
         for (unsigned i=0; i<banks; ++i) {
             const unsigned bit=1u<<i;
-            uint32_t global = 0;
-            if (!io.read(srotBase(i), 0, version[i]) || !io.read(srotBase(i), 4, ctrl[i]) ||
+            uint32_t v=0, c=0, global=0;
+            // Recheck the configuration of every bank even on a retry.
+            if (!io.read(srotBase(i), 0, v) || !io.read(srotBase(i), 4, c) ||
                 !io.read(tmBase(i), 0xe4, global)) { fault |= bit; continue; }
-            // TSENS v2: TRDY is diagnostic. VALID and LAST_TEMP come from
-            // one and the same Sn_STATUS read (Linux tsens-v2.c, tsens.c).
-            if (global & 1) trdy |= bit;
-            if ((version[i] >> 28) != 2 || (ctrl[i]&3) != 1 ||
-                !(ctrl[i] & (1u<<21)) || enabled(i)!=need(i)) {
+            if (rounds && (v!=version[i] || c!=ctrl[i])) { rejected |= bit; continue; }
+            version[i]=v;
+            ctrl[i]=c;
+            trdy=(trdy & ~bit) | ((global & 1u)<<i);
+            if ((v>>28)!=2 || (c&3)!=1 || !(c & (1u<<21)) || enabled(i)!=need(i)) {
                 rejected |= bit;
                 continue;
             }
+            const unsigned pending=missing(i);
             for (unsigned s=0; s<16; ++s) {
-                if (!(enabled(i) & (1u<<s))) continue;
+                if (!(pending & (1u<<s))) continue;
                 uint32_t raw = 0;
+                ++reads;
                 if (!io.read(tmBase(i), 0xa0+4*s, raw)) { fault |= bit; break; }
+                // VALID and temperature must be from the same register word.
+                // Even repeated identical words without VALID cannot qualify.
                 if (!(raw & (1u<<21))) continue;
                 int dc = decode(raw);
-                // Room-temperature bench only. A negative, zero or extreme
-                // sample is never silently substituted or treated as cool.
                 if (dc < 50 || dc > 1500) { rejected |= bit; continue; }
                 valid[i] |= 1u<<s;
                 if (unsigned(dc) > maxDC[i]) maxDC[i] = unsigned(dc);
@@ -58,6 +73,8 @@ struct Thermal {
             if (!missing(i)) ready |= bit;
             if (maxDC[i] > high) high = maxDC[i];
         }
+        for (unsigned i=0; i<banks; ++i) holes[rounds][i]=missing(i);
+        ++rounds;
     }
 };
 } // namespace Thena

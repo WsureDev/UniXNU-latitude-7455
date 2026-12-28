@@ -109,22 +109,44 @@ static int32_t psci(uint32_t op,uint32_t arg) {
 
 static bool measure(bool log) {
     Thermal t={};
-    unsigned scans=0;
+    const uint64_t start=xhci_now_us();
+    uint64_t now=start;
     do {
-        if (scans) IOSleep(1);
-        t.sample(thermalIO);
+        if (t.rounds) {
+            IOSleep(1);
+            now=xhci_now_us();
+            if (now>=until || now-start>=Thermal::windowUs) break;
+            t.retry(thermalIO);
+        } else {
+            t.sample(thermalIO);
+        }
+        now=xhci_now_us();
         if (t.high>load(maxDC)) set(maxDC,t.high);
         inc(samples);
-        ++scans;
-    } while (scans<3 && t.retryable() && xhci_now_us()<until);
+    } while (t.retryable() && now<until && now-start<Thermal::windowUs);
     set(latest,t.high);
-    if (log || !t.safe()) {
+    // Check the elapsed time around the complete acquisition, including
+    // scheduler delays and the last read. Unsigned subtraction fails closed.
+    const uint64_t elapsed=now-start;
+    const bool expired=elapsed>=Thermal::windowUs || now>=until;
+    const bool ok=t.safe() && !expired;
+    if (log || !ok) {
         for (unsigned i=0; i<banks; ++i)
             printf("Thena TSENS%u ver=%x ctrl=%x ready=%u valid=%x max_dC=%u fault=%u format_or_range=%u trdy=%u enabled=%x missing=%x scans=%u\n",
                 i,t.version[i],t.ctrl[i],(t.ready>>i)&1,t.valid[i],t.maxDC[i],(t.fault>>i)&1,(t.rejected>>i)&1,
-                (t.trdy>>i)&1,t.enabled(i),t.missing(i),scans);
+                (t.trdy>>i)&1,t.enabled(i),t.missing(i),t.rounds);
+        // The independent writer avoids a console stall per retry row.
+        for (unsigned r=0; r<t.rounds; ++r) {
+            char line[160];
+            const unsigned *h=t.holes[r];
+            int n=snprintf(line,sizeof line,
+                "\nThena TSENS-check round=%u/%u missing=%x/%x/%x/%x reads=%u window_us=%u expired=%u\n",
+                r+1,t.rounds,h[0],h[1],h[2],h[3],t.reads,
+                unsigned(elapsed>0xffffffffu ? 0xffffffffu : elapsed),unsigned(expired));
+            for (int i=0; i<n && i<int(sizeof line)-1; ++i) yoga_bootlog_putc(line[i]);
+        }
     }
-    return t.safe();
+    return ok;
 }
 static void guard() {
     if (xhci_now_us()>=until) off("deadline");

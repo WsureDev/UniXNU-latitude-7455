@@ -29,13 +29,26 @@ struct Sensors {
             if (off && condition==12) v|=2;
             if (off && condition==15) v|=(1u<<18);
             if (off && condition==17) v&=~1u;
+            if (off && condition==22 && addr==srotBase(0)) v^=1u<<20;
             return true;
         }
         assert(addr>=tmBase(0) && addr<=tmBase(3));
         assert(off==0xe4 || (off>=0xa0 && off<=0xdc && off%4==0));
-        if (off==0xe4) v=(condition==4 || condition==9 || condition==10) ? 0:1;
+        if (off==0xe4) v=(condition==4 || condition==9 || condition==10 || condition>=18) ? 0:1;
         else {
             ++statusReads;
+            if (condition>=18) {
+                // Snapshot 390 supplied only bank maxima and one final hole.
+                // These per-point words and subsequent recovery are synthetic.
+                const uint32_t maxima[]={405,417,436,396};
+                v=(1u<<21)|maxima[(addr-tmBase(0))/4096];
+                if (addr==tmBase(1) && off==0xa8) {
+                    if (condition==18) v=417; // valid bit clear
+                    if (condition==20) v=(1u<<21)|650;
+                    if (condition==21) return false;
+                }
+                return true;
+            }
             assert(ctrl[(addr-tmBase(0))/4096] & (8u<<((off-0xa0)/4)));
             v=(1u<<21)|483u;
             if (condition==9) v=483; // stable value without VALID
@@ -71,6 +84,28 @@ static void sensors() {
         if (i==14) assert(t.missing(0)==0x1000);
         if (i==2 || i==3 || i==11 || i==12 || i==15 || i==17)
             assert(!s.statusReads && t.rejected==15);
+    }
+    Sensors partial{18}, live{19};
+    t.sample(partial);
+    assert(t.reads==50 && !t.safe() && t.high==436 && t.valid[1]==0x7fb);
+    assert(t.holes[0][1]==4 && t.missing(1)==4 && t.rounds==1 && !t.trdy);
+    t.retry(partial);
+    assert(t.retryable() && partial.statusReads==51 && t.holes[1][1]==4);
+    t.retry(live);
+    assert(t.safe() && t.reads==52 && live.statusReads==1 && t.holes[2][1]==0);
+    t.retry(live);
+    assert(t.rounds==3 && live.statusReads==1);
+    t.sample(partial); // no valid bit from the preceding acquisition
+    assert(!t.safe() && t.missing(1)==4 && t.reads==50 && t.rounds==1);
+    t.retry(partial); t.retry(partial); t.retry(live);
+    assert(!t.safe() && !t.retryable() && t.rounds==3 && t.reads==52);
+    for (unsigned i=20; i<=22; ++i) {
+        Sensors bad{i};
+        t.sample(partial); t.retry(bad); t.retry(live);
+        assert(!t.safe() && t.rounds==2 && !t.retryable());
+        if (i==20) assert(t.high==650);
+        if (i==21) assert(t.fault==2);
+        if (i==22) assert(t.rejected==1);
     }
 }
 
