@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-#pragma once
-// Included once, by YogaBootLog.cpp. The early test runs after verifying
+// The early test runs after verifying
 // the JMicron root and log region but before publishing the root media.
 #include "DellSensors.h"
 #include "DellGeni.h"
@@ -275,3 +274,7 @@ extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
     Thena::set(Thena::published,Thena::load(Thena::usable));
     while (dell_input_mask()) { Thena::poll(send); IOSleep(8); }
 }
+extern "C" void dell_bench_start(void);
+extern "C" void dell_bench_start(void) { Thena::begin(); }
+extern "C" void dell_bench_status(void);
+extern "C" void dell_bench_status(void) { Thena::status("run"); }

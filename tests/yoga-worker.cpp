@@ -4,6 +4,10 @@
 #include "transport.cpp"
 extern "C" unsigned yoga_paced_opens(void) { return 23; }
 #include "YogaBootLog.cpp"
+// This harness emulates storage only. Sensors and GENI run in dell-thena.cpp.
+extern "C" void dell_bench_verify(void) {}
+extern "C" void dell_bench_start(void) {}
+extern "C" void dell_bench_status(void) {}
 
 static unsigned displayReports, powerReports, pulses;
 extern "C" {

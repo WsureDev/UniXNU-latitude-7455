@@ -5,7 +5,8 @@
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
-#include "DellBench.h"
+extern "C" void dell_bench_start(void);
+extern "C" void dell_bench_status(void);
 
 extern "C" void yoga_bootlog_putc(char);
 extern "C" unsigned yoga_paced_opens(void);
@@ -186,7 +187,7 @@ void worker(void *, wait_result_t)
         // Keep two-second coverage through the first two slow reports.
         if (tick <= 112 || tick % 4 == 0) {
             writerStage(tick, 1);
-            Thena::status("run");
+            dell_bench_status();
             if (tick >= 60) checkpoint(tick, failures, elapsed);
             const uint64_t start = xhci_now_us();
             writerStage(tick, 2);
@@ -350,7 +351,7 @@ extern "C" void yoga_bootlog_start(void)
     }
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     printf("Yoga boot log: verified external log region\n");
-    Thena::begin();
+    dell_bench_start();
     thread_t thread;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);
