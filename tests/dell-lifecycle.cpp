@@ -19,7 +19,7 @@ static void dell_bootlog_row(const char *line,unsigned n) {
 }
 static unsigned historyWrites,historyStop;
 static void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop) {
-    assert(ms<=120200 && peak>=50 && peak<650 && copy<=ms && stop<=1);
+    assert(ms<=1080200 && peak>=50 && peak<650 && copy<=ms && stop<=1);
     if(scenario>=49)assert(key<=submitted[0] && pad<=submitted[1]);
     ++historyWrites;historyStop=stop;
 }
@@ -90,7 +90,12 @@ struct FakeHardware {
             }
             if (scenario>=33) state=23;
             if ((scenario==47 && clockUs>=60000) || (scenario==55 && clockUs>=30000000)) state=7;
-            if (scenario>=60 && clockUs>=34617000 && base==tmBase(1) && off==0xa8) {
+            if (scenario>=75 && scenario<=77 && clockUs>=360000000 && base==tmBase(1) && off==0xa8) {
+                if(scenario==75)state=20;
+                if(scenario==76)state=18;
+                if(scenario==77)clockUs+=5000;
+            }
+            if (scenario>=60 && scenario<=70 && clockUs>=34617000 && base==tmBase(1) && off==0xa8) {
                 ++seenWords;
                 const unsigned n=seenWords;
                 if (scenario==60 && n==1) state=18;             // first fast read recovers
@@ -277,6 +282,65 @@ static void exerciseDesktop() {
     assert(false);
 }
 
+static void exerciseSetup() {
+    assert(!shortCheck && armed && runSeconds==180 && setupSeconds==900);
+    assert(cutoff()==180000000 && !firstCopyUs);
+    const uint64_t before=clockUs;
+    uint64_t first=52980000;
+    if(scenario==71)first=0;
+    if(scenario==73)first=180000000;
+    if(scenario==74)first=179999999;
+    if(scenario==79)first=160010000;
+    if(first) {
+        clockUs=first;dell_gop_copy();
+        const bool ok=first<until;
+        assert(firstCopyUs==(ok?first:0));
+        assert(cutoff()==(ok?first+900000000:until));
+        assert(before<first);
+    }
+    if(scenario==71 || scenario==73) {
+        assert(!firstCopyUs && cutoff()==180000000);
+        if(scenario==71)clockUs=179999999;
+        else guard();
+    } else {
+        clockUs=first+1000000;dell_gop_copy();
+        assert(firstCopyUs==first && cutoff()==first+900000000);
+        guard();
+        assert(relativeMillis(clockUs)==first/1000+1000);
+        dell_bench_status();
+        assert(trace.find("Thena setup boot_s=180 gui_s=900 end_ms="+std::to_string(first/1000+900000)+" ")!=string::npos);
+        if(scenario==78) {
+            assert(dell_setup_divisor()==2);
+            updatePace(550);assert(dell_setup_divisor()==3);
+            updatePace(580);assert(dell_setup_divisor()==4);
+            updatePace(600);assert(dell_setup_divisor()==6);
+            updatePace(620);assert(dell_setup_divisor()==12);
+            for(unsigned i=0;i<12;++i)updatePace(601);
+            assert(dell_setup_divisor()==12);
+            for(unsigned i=0;i<4;++i)updatePace(598);
+            assert(dell_setup_divisor()==12);
+            updatePace(600);assert(dell_setup_divisor()==6);
+            updatePace(642);assert(dell_setup_divisor()==12);
+            for(unsigned i=0;i<20;++i)updatePace(500);
+            assert(dell_setup_divisor()==2 && peakBand==4 && paceRises==5);
+            clockUs+=400001;
+            assert(dell_setup_divisor()==12);
+            lastCompleteUs=clockUs+1;assert(dell_setup_divisor()==12);
+            lastCompleteUs=clockUs;assert(dell_setup_divisor()==2);
+            assert(paceLimited+3==paceTicks && paceSkipped>paceTicks);
+            dell_bench_status();
+        }
+        if(scenario>=75 && scenario<=77)clockUs=360000000;
+        else if(scenario==79) {
+            clockUs=cutoff()-8001000;assert(!dell_snapshot_burst());
+            clockUs+=1000;assert(dell_snapshot_burst());
+            clockUs=cutoff()-1;assert(dell_snapshot_burst());
+        }
+    }
+    monitor(nullptr,0);
+    assert(false);
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);scenario=unsigned(std::stoi(argv[1]));
     try {
@@ -285,6 +349,7 @@ int main(int argc,char **argv) {
         assert(dell_root_interval_us()==0);
         dell_bench_start();
         assert(!shortCheck && armed);
+        if (scenario>=71) exerciseSetup();
         if (scenario>=60) {
             assert(!dell_snapshot_burst());
             const unsigned oldLatest=load(latest), prior=load(recent2);
@@ -343,9 +408,10 @@ int main(int argc,char **argv) {
             case 13:case 57:phase="log-unavailable";break;
             case 49:case 50:case 51:case 52:case 53:case 54:case 56:
             case 58:case 59:phase="deadline";break;
-            case 55:case 65:case 69:case 70:phase="hot";break;
+            case 75:case 55:case 65:case 69:case 70:phase="hot";break;
+            case 71:case 72:case 73:case 74:case 78:case 79:
             case 60:case 61:case 62:case 63:phase="deadline";break;
-            case 64:case 66:case 67:case 68:phase="sensor-loss";break;
+            case 76:case 77:case 64:case 66:case 67:case 68:phase="sensor-loss";break;
             case 33:case 34:case 35:case 36:case 37:case 43:case 48:phase="complete";break;
             case 38:case 44:case 45:case 46:phase="stopped";break;
             case 39:case 40:case 41:case 42:phase="no-input";break;
@@ -360,7 +426,14 @@ int main(int argc,char **argv) {
         }else {
             assert(!historyStop);
         }
-        assert(clockUs<=uint64_t(runSeconds)*1000000+200000);
+        assert(clockUs<=cutoff()+200000);
+        if(scenario>=71 && (scenario<75 || scenario>77)) {
+            assert(clockUs>=cutoff() && historyStop==1);
+            if(scenario==72 || scenario==78)assert(clockUs>=952980000);
+        }
+        if(scenario>=75 && scenario<=77) {
+            assert(clockUs>=360000000 && clockUs<=360005000 && syncs==3 && !historyStop);
+        }
         if (scenario==14 || scenario==23 || scenario==22) assert(clockUs==2000 && load(samples)==3);
         if (scenario==19 || scenario==31) assert(clockUs==2000 && load(samples)==4);
         if (scenario==16 || scenario==17 || scenario==20 || scenario==21)
@@ -387,7 +460,7 @@ int main(int argc,char **argv) {
         if (scenario==57) assert(!starts && !mappedInput);
         if (scenario==55) assert(armed && clockUs<31000000 && syncs==3);
         if (scenario>=60) assert(!dell_snapshot_burst());
-        if (scenario>=64) {
+        if (scenario>=64 && scenario<=70) {
             const unsigned expected[]={9,2,2,2,2,3,7};
             assert(seenWords==expected[scenario-64]);
             assert(armed && syncs==3 && trace.find("Thena deadline")==string::npos);

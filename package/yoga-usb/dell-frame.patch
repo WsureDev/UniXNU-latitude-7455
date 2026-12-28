@@ -83,7 +83,28 @@
          }
          return false;
      }
-@@ -1366,7 +1398,12 @@
+@@ -1304,10 +1336,17 @@
+         if(!vsyncTimer)return;
+         if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
+         const uint64_t now=mach_absolute_time();
+-        native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
++        // Pace only the firmware GOP's software timer. Send the same period
++        // to the compositor that we use to arm the next event. No catch-up
++        // storm after slowing down or raising the notification rate.
++        const bool paced=!directOn && !gopVsyncPll && !gopTimedPresent &&
++                         primary && bootMapping && vsyncHz==60;
++        const unsigned divider=paced ? dell_setup_divisor() : 1u;
++        const uint64_t interval=vsyncInterval*divider;
++        native_legacy_vsync_notify(this,now,mach_continuous_time(),interval);
+         native_legacy_vsync_observed(1,vsyncHz);
+-        vsyncNext+=vsyncInterval;
+-        if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
++        vsyncNext+=interval;
++        if(vsyncNext<=now){vsyncNext=now+interval;native_legacy_vsync_observed(3,vsyncHz);}
+         if(gopVsyncPll && vsyncInterval && vsyncPllMaxSlew && vsyncPllAnchor &&
+            now>=vsyncPllAnchor && (now-vsyncPllAnchor)<=vsyncInterval*16ull && vsyncNext>vsyncPllAnchor) {
+             const uint64_t rem=(vsyncNext-vsyncPllAnchor)%vsyncInterval;
+@@ -1366,7 +1405,12 @@
          };
          if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
      }
@@ -97,7 +118,7 @@
      void stop(IOService *provider) override {
          stopVsync();
          transferred=false;for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
-@@ -1375,6 +1412,7 @@
+@@ -1375,6 +1419,7 @@
          auto revoke=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
              auto *d=static_cast<NativeLegacyDisplay *>(owner);
              d->disarmFenceWatch();
@@ -105,7 +126,7 @@
              d->directToBoot();
              if(d->latchRequest && d->phase1){Phase1Write update;obsInc(4);}
              d->latchRequest=nullptr;d->pendingSlot=-1;d->pendingE1={};
-@@ -1477,6 +1515,7 @@
+@@ -1477,6 +1522,7 @@
      IOReturn setPowerState(unsigned long ordinal,IOService *device) override {
          if(!logicalPM)return IOMobileFramebufferLegacy::setPowerState(ordinal,device);
          if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
@@ -113,7 +134,7 @@
          native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
          IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
          native_legacy_pm_observed(4,status,ordinal);return status;
-@@ -1549,6 +1588,7 @@
+@@ -1549,6 +1595,7 @@
          OSObject *surface=nullptr;
          memcpy(&surface,reinterpret_cast<const unsigned char *>(request)+kRequestSurfaces,sizeof(surface));
          if(!surface) {
@@ -121,7 +142,7 @@
              // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
              PE_Video blank={};
              uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
-@@ -1596,6 +1636,16 @@
+@@ -1596,6 +1643,16 @@
          if(!gpuBypass) {
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
          }
@@ -138,7 +159,7 @@
          noteSurface(surface,memory);
          const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
          const bool half=nativeHalf(format,planes);
-@@ -1673,11 +1723,70 @@
+@@ -1673,11 +1730,70 @@
          }
          // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
          // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
@@ -210,7 +231,7 @@
          if(half) {
              if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
-@@ -1804,6 +1913,8 @@
+@@ -1804,6 +1920,8 @@
      // frame is not held behind the cancelled one. The family only logs the result; the slot used to be a guard that panicked.
      bool cancelSwapsAfterTimeout() override {
          native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;

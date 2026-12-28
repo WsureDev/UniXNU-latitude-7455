@@ -10,7 +10,7 @@ struct Row {
     uint64_t first;
     unsigned ms,peak,key,pad,copy,stop;
     bool valid(uint64_t last) const {
-        return first && first<=last && ms<=600000 && peak>=50 && peak<=1500 &&
+        return first && first<=last && ms<=1081000 && peak>=50 && peak<=1500 &&
                key<=1000000 && pad<=1000000 && copy<=ms && stop<=4;
     }
 };

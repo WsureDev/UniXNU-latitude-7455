@@ -264,6 +264,22 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
     return result;
 }
 
+// Storage updates are serialized by the RAM block gate. The log worker
+// takes an atomic summary. It never locks or reads the Data volume.
+// Bits 0..19 are the first free block. Bits 20..39 are the first free
+// block at open. 0 unexamined, 1 volatile, 2 journal active, 3 failed.
+namespace { uint64_t setupDataState; }
+void dellDataStatus(unsigned mode,unsigned cursor);
+void dellDataStatus(unsigned mode,unsigned cursor)
+{
+    const uint64_t old=__atomic_load_n(&setupDataState,__ATOMIC_RELAXED);
+    if((old>>40)==3)return;
+    const uint64_t prior=(old>>20)&0xfffffu;
+    const uint64_t initial=prior ? prior : cursor;
+    const uint64_t summary=(uint64_t(mode)<<40)|(initial<<20)|cursor;
+    __atomic_store_n(&setupDataState,summary,__ATOMIC_RELEASE);
+}
+
 // Count requested pauses, not time asleep or measured power savings.
 extern "C" void dell_root_status(unsigned saved)
 {
@@ -275,6 +291,10 @@ extern "C" void dell_root_status(unsigned saved)
         "\nThena pace us125=%llu us250=%llu us500=%llu us1000=%llu extra=%u\n",
         count[0], count[1], count[2], count[3], saved);
     if (n > 0 && n < int(sizeof text)) dell_bootlog_row(text, unsigned(n));
+    const uint64_t st=__atomic_load_n(&setupDataState,__ATOMIC_ACQUIRE);
+    const int dataN=snprintf(text,sizeof text,"\nThena data mode=%u opened=%u next=%u\n",
+                             unsigned(st>>40),unsigned((st>>20)&0xfffff),unsigned(st&0xfffff));
+    if (dataN>0 && dataN<int(sizeof text)) dell_bootlog_row(text,unsigned(dataN));
 }
 
 bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t identity[16])
@@ -349,6 +369,18 @@ bool yogaUsbLogSync()
 namespace {
 uint64_t journalSector;
 constexpr uint32_t journalBlocks = 1048576;
+// Only this Dell enclosure layout can opt into the existing append-only
+// journal. Leave every 128 KiB cluster touched by root, ZAP or log alone.
+// These are LBAs on the verified 512-byte JMicron USB device, never NVMe.
+static bool setupDataSpan(uint64_t lba,uint64_t mediaSectors,uint64_t rootBegin,
+                          uint64_t rootEnd,uint64_t logBegin,uint32_t logCount)
+{
+    constexpr uint64_t endOfData=120829952;
+    constexpr uint64_t span=uint64_t(journalBlocks)*kSectorsPerBlock;
+    return mediaSectors==120831998 && rootBegin==4235008 && rootEnd==38348544 &&
+           logBegin==38348800 && logCount==1027 && lba>=38357248 &&
+           !(lba%256) && lba<=endOfData-span;
+}
 }
 
 bool yogaJournalOpen(bool &enabled)
@@ -361,6 +393,7 @@ bool yogaJournalOpen(bool &enabled)
     if (!arg && !key) return true;
     constexpr uint64_t sectors = journalBlocks * kSectorsPerBlock;
     if (!storageReady || !logBlocks || !arg || !key || !lba || lba % kSectorsPerBlock ||
+        !setupDataSpan(lba,storage.sectors,firstSector,endSector,logSector,logBlocks) ||
         id[32] || lba > UINT32_MAX - (sectors - 1) || lba >= storage.sectors || sectors > storage.sectors - lba ||
         (lba < endSector && firstSector < lba + sectors) ||
         (lba < logSector + logBlocks * kSectorsPerBlock && logSector < lba + sectors)) return false;

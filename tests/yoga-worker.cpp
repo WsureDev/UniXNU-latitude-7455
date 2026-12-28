@@ -87,6 +87,26 @@ void IOSleep(unsigned ms) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    // The new journal must be entirely after the final occupied log
+    // cluster, outside GPT tail sectors, and use exactly the known layout.
+    constexpr uint64_t first=38357248, last=120829952-8388608;
+    auto valid=[](uint64_t at){
+        return setupDataSpan(at,120831998,4235008,38348544,38348800,1027);
+    };
+    assert(valid(first) && valid(last));
+    assert(!valid(0) && !valid(38348544) && !valid(38348800));
+    assert(!valid(first-256) && !valid(first-8) && !valid(first+8));
+    assert(!valid(last+256) && !valid(UINT64_MAX-255));
+    assert(!setupDataSpan(first,120831999,4235008,38348544,38348800,1027));
+    assert(!setupDataSpan(first,120831998,4235008,38348545,38348800,1027));
+    assert(!setupDataSpan(first,120831998,4235008,38348544,38348801,1027));
+    assert(!setupDataSpan(first,120831998,4235008,38348544,38348800,1028));
+    dellDataStatus(2,503);
+    dellDataStatus(2,721);
+    assert(setupDataState==((2ull<<40)|(503ull<<20)|721));
+    dellDataStatus(3,721);dellDataStatus(2,909);
+    assert(setupDataState==((3ull<<40)|(503ull<<20)|721));
+    setupDataState=0;
     storage.buffer = dma;
     logBlocks = kFileBlocks;
     ready = true;

@@ -7,6 +7,8 @@
 bool yogaJournalOpen(bool &enabled);
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count);
 
+void dellDataStatus(unsigned mode, unsigned cursor);
+
 struct YogaDataJournal {
     struct Header {
         uint8_t magic[8];
@@ -42,6 +44,13 @@ struct YogaDataJournal {
 
     template<class Seed>
     bool open(Seed &disk, YogaDataOverlay &cow, const uint8_t id[32]) {
+        const bool ok=restore(disk,cow,id);
+        dellDataStatus(ok ? (enabled ? 2u : 1u) : 3u,cursor);
+        return ok;
+    }
+
+    template<class Seed>
+    bool restore(Seed &disk, YogaDataOverlay &cow, const uint8_t id[32]) {
         if (!yogaJournalOpen(enabled)) return false;
         if (!enabled) return true;
         stage = static_cast<uint8_t *>(IOMallocZero(allocation));
@@ -78,6 +87,14 @@ struct YogaDataJournal {
         if (failed) return 0;
         if (!enabled || !write) return cow.transfer(disk, buf, write, pos, len, oom);
         failed = true;
+        const uint64_t result=append(disk,cow,id,buf,pos,len,oom);
+        dellDataStatus(failed ? 3u : 2u,cursor);
+        return result;
+    }
+
+    template<class Seed, class Descriptor>
+    uint64_t append(Seed &disk, YogaDataOverlay &cow, const uint8_t id[32],
+                    Descriptor *buf,uint64_t pos,uint64_t len,bool &oom) {
         if (!len || (pos | len) % 512 || pos >= disk.bytes || len > disk.bytes - pos ||
             (len + 4095) / 4096 + (len + chunk - 1) / chunk > end - cursor) return 0;
         if (cow.transfer(disk, buf, true, pos, len, oom) != len) return 0;

@@ -92,6 +92,12 @@ static void paint(uint32_t width,uint32_t height,bool xr) {
         xr?"XR10":"BGRA",width,height,(unsigned long long)visible,(unsigned long long)moved);
 }
 static void summaries() {
+    {
+        DellHistory::Row extended={1,1080200,642,7,913,179999,1};
+        assert(extended.valid(1));
+        extended.ms=1081001;
+        assert(!extended.valid(1));
+    }
     const string a="[128us] Thena trail first=537 ms=64670 peak=646 key=0 pad=0 copy=60343 stop=0\n";
     const string b="[999us] Thena trail first=537 ms=90000 peak=646 key=3 pad=834 copy=60343 stop=0\n";
     const string c="[4us] Thena trail first=584 ms=120001 peak=622 key=2 pad=5 copy=56 stop=1\n";

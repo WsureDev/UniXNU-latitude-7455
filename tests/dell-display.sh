@@ -6,7 +6,7 @@ gop=$(cd -P "$1" && pwd)
 cd "$(dirname "$0")/.."
 src=$PWD/package/yoga-usb
 work=$(mktemp -d "${TMPDIR:-/tmp}/dell-display.XXXXXXXX")
-trap 'rm -f "$work"/{NativeLegacyDisplay.cpp,NativeLegacyDisplay.cpp.orig,NativeLegacyDisplay.cpp.rej,gate.inc,fences.inc,meter.inc,views.inc,host};rmdir "$work"' EXIT
+trap 'rm -f "$work"/{NativeLegacyDisplay.cpp,NativeLegacyDisplay.cpp.orig,NativeLegacyDisplay.cpp.rej,gate.inc,fences.inc,meter.inc,views.inc,timer.inc,host};rmdir "$work"' EXIT
 cp "$gop/NativeLegacyDisplay.cpp" "$work/"
 (cd "$work";patch -s -f -F 0 -p1 -i "$src/dell-frame.patch")
 file="$work/NativeLegacyDisplay.cpp"
@@ -44,7 +44,13 @@ p && /__asm__ volatile\("dsb sy"/ {print "                    ++barriers;";d++;n
 p {print}
 END {if(n!=1 || p || b!=1 || e!=1 || d!=1)exit 1}
 ' "$file" > "$work/views.inc"
-for test in tests/dell-fence.cpp tests/dell-panel.cpp tests/yoga-xr10.cpp tests/dell-views.cpp;do
+awk '
+/^    void vsyncTick\(\)/ {p=1;n++}
+p && /^        if\(gopVsyncPll / {p=0;print "        vsyncArmed=true;vsyncTimer->wakeAtTime(vsyncNext);";print "    }"}
+p {print}
+END {if(n!=1 || p)exit 1}
+' "$file" > "$work/timer.inc"
+for test in tests/dell-timer.cpp tests/dell-fence.cpp tests/dell-panel.cpp tests/yoga-xr10.cpp tests/dell-views.cpp;do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -fno-omit-frame-pointer \
         -fsanitize=address,undefined -fno-sanitize-recover=all -I"$work" -I"$src" -I"$gop" "$test" -o "$work/host"
     "$work/host"

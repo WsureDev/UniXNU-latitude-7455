@@ -49,7 +49,10 @@ static void SHA256_Final(uint8_t *p, SHA256_CTX *c) { memset(p, 0, 32); memcpy(p
 #include "YogaDataJournal.h"
 static uint8_t disk[32][4096];
 static int fail = -1;
-bool yogaJournalOpen(bool &enabled) { enabled = true; return true; }
+static unsigned statusMode,statusCursor;
+static bool persist=true;
+void dellDataStatus(unsigned mode,unsigned cursor) {statusMode=mode;statusCursor=cursor;}
+bool yogaJournalOpen(bool &enabled) { enabled = persist; return true; }
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *p, uint32_t n) {
     assert(block && n && n <= 16 && block + n <= 32);
     if (write && int(block) == fail) return false;
@@ -90,6 +93,53 @@ static void journalTests() {
     boot(true); boot(true);
     id[1] = 1; boot(false);
     id[1] = 0; disk[2][0] ^= 1; boot(false);
+}
+// An incomplete record must never become a successful append. A crash
+// before header commit leaves an empty block, even with payload in its tail.
+static void setupRecoveryTests() {
+    Seed seed={};
+    Descriptor b={};
+    YogaDataOverlay cow;
+    bool oom=false;
+    uint8_t id[32]={};
+    auto restart=[&](bool expect,unsigned next){
+        cow.clear();assert(!allocated);
+        budget=100;statusMode=statusCursor=0;
+        YogaDataJournal j;
+        assert(j.open(seed,cow,id)==expect);
+        assert(statusMode==(expect ? (persist ? 2u:1u) : 3u));
+        if(expect)assert(j.cursor==next && statusCursor==next);
+        return j;
+    };
+    memset(disk,0,sizeof disk);persist=false;fail=-1;
+    auto j=restart(true,1);
+    memset(b.data,9,sizeof b.data);
+    assert(j.transfer(seed,cow,id,&b,true,0,4096,oom)==4096);
+    assert(!disk[1][0] && statusMode==1);
+    j.clear();
+    persist=true;j=restart(true,1);
+    memset(b.data,7,sizeof b.data);
+    assert(j.transfer(seed,cow,id,&b,true,4096,4096,oom)==4096);
+    assert(statusMode==2 && statusCursor==3);
+    // Failing the next header after a durable payload must leave the
+    // committed cursor unchanged. A subsequent short write seals its tail.
+    fail=3;memset(b.data,4,sizeof b.data);
+    assert(!j.transfer(seed,cow,id,&b,true,0,8192,oom));
+    assert(statusMode==3 && statusCursor==3 && disk[4][0]==4 && !disk[3][0]);
+    j.clear();fail=-1;j=restart(true,3);
+    assert(j.transfer(seed,cow,id,&b,false,0,8192,oom)==8192);
+    assert(b.data[0]==0 && b.data[4096]==7);
+    memset(b.data,5,512);
+    assert(j.transfer(seed,cow,id,&b,true,0,512,oom)==512);
+    assert(statusCursor==5 && !disk[5][0]);
+    j.clear();j=restart(true,5);
+    assert(j.transfer(seed,cow,id,&b,false,0,8192,oom)==8192);
+    assert(b.data[511]==5 && !b.data[512] && b.data[4096]==7);
+    j.clear();
+    id[0]=1;j=restart(false,0);j.clear();id[0]=0;
+    disk[1][3]^=1;j=restart(false,0);j.clear();
+    cow.clear();assert(!allocated && !oom);
+    puts("PASS Setup Data volatile boot, commit, recovery after missing header, shorter append, replay, different seed and torn record");
 }
 static void gpuBringupTests() {
     auto allocAligned = [](size_t n) -> uint8_t * {
@@ -556,7 +606,7 @@ int main() {
     assert(!YogaAdreno::registerAddress(0x03d00000, 1, addr));
     assert(!YogaAdreno::registerAddress(0, 0, addr));
     assert(!strcmp(YogaAdreno::probe([](const char *, uint32_t &) { return false; }), "chip-id"));
-    cacheTests(); journalTests(); gpuBringupTests();
+    cacheTests(); journalTests(); setupRecoveryTests(); gpuBringupTests();
     puts("Journal recovery, cache, GPU bringup and governor PASS");
     Seed seed;
     memset(seed.first, 42, 4096);

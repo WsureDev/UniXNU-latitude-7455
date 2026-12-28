@@ -142,3 +142,4 @@ extern "C" void dell_frame_work(uint64_t mapUs,uint64_t copyUs);
 extern "C" void dell_frame_view(unsigned event,uint64_t openUs,uint64_t flushUs,
                                 uint64_t closeUs,uint64_t writes,uint64_t copyUs);
 extern "C" void dell_pad_paint(void);
+extern "C" unsigned dell_setup_divisor(void);

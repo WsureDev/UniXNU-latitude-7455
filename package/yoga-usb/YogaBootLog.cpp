@@ -440,7 +440,7 @@ extern "C" void yoga_bootlog_start(void)
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);
         if(recorded) {
-            printf("Thena: USB log active. Loading macOS. Text pauses here. 120 s total.\n");
+            printf("Thena: USB log active. Loading macOS. Text pauses here. GUI limit 15 min.\n");
             __atomic_store_n(&quietVideo,true,__ATOMIC_RELEASE);
         }
     } else {

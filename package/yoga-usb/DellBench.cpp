@@ -21,7 +21,11 @@ namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
 constexpr bool shortCheck = false;
-constexpr unsigned runSeconds = shortCheck ? 7 : 120;
+// Boot and Setup Assistant have different time budgets. Only the first
+// confirmed firmware framebuffer transfer may open the second window.
+// The timer never renews on input, refresh, replay or a PM transition.
+constexpr unsigned runSeconds = shortCheck ? 7 : 180;
+constexpr unsigned setupSeconds = shortCheck ? 0 : 900;
 
 struct Mmio {
     struct Page { uint32_t pa; volatile uint32_t *va; IOMemoryMap *map; };
@@ -163,6 +167,37 @@ static unsigned inputSleep(unsigned previous,unsigned &budget) {
     --budget;inc(fastPauses);return 4;
 }
 
+// The sampler alone writes the thermal band. A hotter band takes effect
+// immediately. Step down one band after five cool samples with 2 C of margin.
+// This never changes the actual TSENS limit, the acquisition or its cadence.
+static unsigned paceBand,coolCount,paceRises,peakBand,paceTicks,paceLimited,paceSkipped;
+static unsigned tickDivisor(unsigned band) {
+    return band>=4 ? 12u : band==3 ? 6u : band==2 ? 4u : band==1 ? 3u : 2u;
+}
+static void updatePace(unsigned dc) {
+    const unsigned desired=dc>=620 ? 4u : dc>=600 ? 3u : dc>=580 ? 2u : dc>=550 ? 1u : 0u;
+    const unsigned band=load(paceBand);
+    if(desired>band) {
+        coolCount=0;
+        inc(paceRises);
+        if(desired>load(peakBand))set(peakBand,desired);
+        set(paceBand,desired);
+        return;
+    }
+    const unsigned threshold=band==4 ? 620u : band==3 ? 600u : band==2 ? 580u : 550u;
+    if(!band || desired>=band || dc+20>threshold) {coolCount=0;return;}
+    if(++coolCount>=5) {coolCount=0;set(paceBand,band-1);}
+}
+
+static uint64_t cutoffFor(uint64_t copy) {
+    const uint64_t start=until-uint64_t(runSeconds)*1000000;
+    return !shortCheck && copy>start && copy<until ?
+        copy+uint64_t(setupSeconds)*1000000 : until;
+}
+static uint64_t cutoff() {
+    return cutoffFor(__atomic_load_n(&firstCopyUs,__ATOMIC_ACQUIRE));
+}
+
 static void signalReady(unsigned bit) {
     if (shortCheck) return;
     const unsigned previous=__atomic_fetch_or(&joined,bit,__ATOMIC_ACQ_REL);
@@ -199,6 +234,18 @@ static void bridgeStatus() {
 
 // Aggregate health of completed acquisitions, independent of console output.
 // Keep urgent shutdown free of disk I/O and extra diagnostic work.
+static void setupStatus() {
+    const uint64_t copy=__atomic_load_n(&firstCopyUs,__ATOMIC_ACQUIRE);
+    const unsigned band=load(paceBand);
+    const unsigned limited=load(paceLimited),ticks=load(paceTicks);
+    char buf[232];
+    int n=snprintf(buf,sizeof buf,
+        "\nThena setup boot_s=%u gui_s=%u end_ms=%u band=%u max=%u rises=%u ticks=%u limited=%u skipped=%u\n",
+        runSeconds,setupSeconds,relativeMillis(cutoffFor(copy)),band,load(peakBand),
+        load(paceRises),ticks,limited,load(paceSkipped));
+    if(n>0 && n<int(sizeof buf))dell_bootlog_row(buf,unsigned(n));
+}
+
 static void coolingStatus(const char *phase) {
     char text[192];
     // Load subset counters before their parents. The sampler publishes
@@ -229,7 +276,7 @@ static void coolingStatus(const char *phase) {
 // Use the same independent channel as the boot log writer after console handoff.
 static void status(const char *phase) {
     if (!shortCheck && load(monitoring)) {
-        if (phase[0]=='r' || phase[0]=='d') {padStatus();coolingStatus(phase);}
+        if (phase[0]=='r' || phase[0]=='d') {padStatus();setupStatus();coolingStatus(phase);}
         bridgeStatus();
     }
     char line[224];
@@ -271,7 +318,7 @@ static bool measure(bool log) {
         if (t.rounds) {
             IOSleep(1);
             now=xhci_now_us();
-            if (now>=until || now-start>=Thermal::windowUs) break;
+            if (now>=cutoff() || now-start>=Thermal::windowUs) break;
             t.retry(thermalIO);
         } else {
             t.sample(thermalIO,rapid);
@@ -279,12 +326,12 @@ static bool measure(bool log) {
         now=xhci_now_us();
         if (t.high>load(maxDC)) {set(worstPoint,t.peakPoint); set(maxDC,t.high);}
         inc(samples);
-    } while (t.retryable() && now<until && now-start<Thermal::windowUs);
+    } while (t.retryable() && now<cutoff() && now-start<Thermal::windowUs);
     set(latest,t.high);
     // Check the elapsed time around the complete acquisition, including
     // scheduler delays and the last read. Unsigned subtraction fails closed.
     const uint64_t elapsed=now-start;
-    const bool expired=elapsed>=Thermal::windowUs || now>=until;
+    const bool expired=elapsed>=Thermal::windowUs || (!rapid && now>=cutoff());
     const bool ok=t.safe() && !expired;
     if (ok && !shortCheck) {
         if(rapid) {
@@ -294,6 +341,7 @@ static bool measure(bool log) {
             const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
             if(last && now>=last && now-last>load(longestGapUs))
                 set(longestGapUs,unsigned(now-last>0xffffffffu ? 0xffffffffu:now-last));
+            updatePace(t.high);
             set(recent2,load(recent1));
             set(recent1,t.high);
             __atomic_store_n(&lastCompleteUs,now,__ATOMIC_RELEASE);
@@ -325,9 +373,9 @@ static bool measure(bool log) {
     return ok;
 }
 static void guard() {
-    if (xhci_now_us()>=until) off("deadline");
+    if (xhci_now_us()>=cutoff()) off("deadline");
     if (!measure(false)) off(load(latest)>=limitDC ? "hot" : "sensor-loss",shortCheck);
-    if (xhci_now_us()>=until) off("deadline");
+    if (xhci_now_us()>=cutoff()) off("deadline");
 }
 static void monitor(void *,wait_result_t) {
     for (;;) {
@@ -497,7 +545,7 @@ static void begin() {
     const int32_t features=psci(0x8400000a,0x84000008);
     // The Dell GOP can leave the last few console lines outside the visible
     // area around the handoff. Put the notice above the HID details as well.
-    if(!shortCheck) printf("Thena: 120s total. Boot continues after text stops. USB log enabled.\n");
+    if(!shortCheck) printf("Thena: 180s to first picture, then 900s max. Boot continues after text stops. USB log enabled.\n");
     printf("Thena bench preflight=%u cutoff_dC=%u seconds=%u PSCI_OFF_features=%d\n",
         unsigned(shortCheck),limitDC,runSeconds,features);
     status("enter");
@@ -555,9 +603,11 @@ extern "C" void dell_pad_paint(void) {
 }
 extern "C" void dell_gop_copy(void);
 extern "C" void dell_gop_copy(void) {
-    if (Thena::shortCheck) return;
+    if (Thena::shortCheck || Thena::load(Thena::stopping)) return;
+    const uint64_t t=xhci_now_us();
+    if (t>=Thena::until) return;
     uint64_t expected=0;
-    __atomic_compare_exchange_n(&Thena::firstCopyUs,&expected,xhci_now_us(),false,
+    __atomic_compare_exchange_n(&Thena::firstCopyUs,&expected,t,false,
                                 __ATOMIC_RELEASE,__ATOMIC_RELAXED);
 }
 extern "C" unsigned dell_input_mask(void);
@@ -579,6 +629,22 @@ extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
     }
     if (!dell_input_mask()) dell_hid_checkpoint(Thena::LostInput);
 }
+// Only the software VSync timer for the known 60 Hz firmware GOP consumes
+// this hint. No panel programming, EC, PMIC, fan or clock register access.
+// A stale monitor can never request a faster software tick.
+extern "C" unsigned dell_setup_divisor(void);
+extern "C" unsigned dell_setup_divisor(void) {
+    using namespace Thena;
+    if(shortCheck || !load(monitoring))return 1;
+    const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
+    const uint64_t t=xhci_now_us();
+    const unsigned div=load(stopping) || !last || t<last || t-last>400000 ?
+        12u : tickDivisor(load(paceBand));
+    inc(paceTicks);
+    if(div>2)inc(paceLimited);
+    __atomic_fetch_add(&paceSkipped,div-1,__ATOMIC_RELAXED);
+    return div;
+}
 // Only the ordinary root READ(10) data phase consumes this hint. Never let
 // a reader touch the sensors, change a deadline, or wait for the monitor.
 // Hold a hotter setting across the next sample to avoid rapid oscillation.
@@ -593,13 +659,15 @@ extern "C" unsigned dell_root_interval_us(void) {
     if (dc>=580) return 250;
     return 125;
 }
-// Keep the original two-second worker outside the three intervals in which
-// desktop runs ended. Never collect extra samples on the monitor thread.
+// Preserve the short startup windows. At the end of the setup window
+// collect closer snapshots on the dedicated USB worker, never on the guard.
 extern "C" bool dell_snapshot_burst(void);
 extern "C" bool dell_snapshot_burst(void) {
     if(Thena::shortCheck || !Thena::load(Thena::monitoring) || Thena::load(Thena::stopping)) return false;
     const unsigned ms=Thena::relativeMillis(xhci_now_us());
-    return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000) || (ms>=108000 && ms<120000);
+    const unsigned end=Thena::relativeMillis(Thena::cutoff());
+    return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000) ||
+           (ms>=108000 && ms<120000) || (ms<end && end-ms<=8000);
 }
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_start(void) { Thena::begin(); }
