@@ -434,6 +434,7 @@ procedure = [
     "Run the stage1-kernel.yml workflow end-to-end and download the artifact zip for deployment."
 ]
 findings = [
+    "Offline MM1 builds compile DellBench.cpp as a storage-side unit. The desktop candidate additionally validates the native HID ABI in the display archive. Both keep the established 12-file manifest, template arguments and middle USB-C host address.",
     "Release assets are produced by the same run that builds them: the tag-triggered job uploads latitude-7455-usb-root-esp.zip (176 MB) plus SHA256SUMS, kernel.prelinked.macho, prelink-report.json and a logs tarball to the pre-release; RELEASE-NOTES-STAGE1.md is the bilingual release body.",
     "CI fix: the Mesa build tree was cached but its generated Meson cross file tree/build/mesa-tu-macos27.cross was not, so a cache hit failed with FileNotFoundError on that path (run 49690796962); the cache now stores the cross file and the key moved to latitude-nativemetal-v3 to rebuild the tree once cleanly.",
     "The GPU addon is optional at packaging time: pack-stage1-esp.py receives --gpu-addon and the owner TrustCache only when the addon step succeeded, otherwise it packs the baseline TrustCache (no owner module) and the ESP stays deployable without Adreno acceleration.",
@@ -445,10 +446,13 @@ completion = [
     "CI produces a sha-verified ESP zip on every push to main."
 ]
 limits = [
-    "The artifact has never been deployed to real hardware."
+    "The earlier fb5cb64 build reached setup on the owner device. The two new experimental packages were built locally and remain off the physical ESP. No hosted CI run was used for this work."
 ]
 next_action = [
-    "Deploy the first artifact on a contributor machine."
+    "Keep fb5cb64 available for rollback. After hardware cooling checks, use only the hash-pinned preflight package on the verified external enclosure and inspect the new snapshot."
 ]
-evidence = []
+evidence = [
+    { kind = "host", reference = "README.md", revision = "12fbda9f672e9faebf11f4919ed14062cc2f5d65", command = "MM1 offline build-local.sh followed by Windows staging and rollback tests using a temporary directory", result = "Preflight kernel c2a6d74d, matching manifest and 20 update files. Corrupt fallback, corrupt candidate and unrecognized menus refused." },
+    { kind = "host", reference = "README.md", revision = "c043be7188e0c1124b2a41db0650b2b4fb77d65f", command = "MM1 offline build-local.sh and static checks of the resulting arm64e kernel", result = "Input kernel 53c6fdb5, complete symbol map, 334 layout checks, 72 HID bindings. Runtime unqualified." }
+]
 
