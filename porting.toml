@@ -126,6 +126,8 @@ procedure = [
     "Confirm console text renders through the GOP extent at the first boot."
 ]
 findings = [
+    "8e97d4c reached language or region selection. The first GOP copy was logged at 52980 ms, leaving 58736 ms of recorded post-copy time. 531 shared references in 540 mappings, no recorded copy faults.",
+    "691d9f9 adjusts only the non-direct, non-PLL, untimed 60 Hz GOP software notification period. The same period drives the next timer and the compositor. Firmware scanout and completion checks remain in place.",
     "The owner reached the language picker on 3a5926d. Pointer motion improved but remained delayed throughout. Snapshot 870 has first GOP copy at 60503 ms, 1 full, 1477 partial and 27 unchanged passes, 195049160 bytes written and no copy faults.",
     "8e97d4c can keep one extra reference to each of three validated packed XR10 read maps up to 24 MiB each. Every draw still maps, validates and maintains the cache. Release on cancellation, blank, errors or shutdown, and at the next request after a power epoch change or more than a second of inactivity.",
     "On 595ebf7 the owner saw a GUI and a jerky pointer, without a repeat of large white flashes in this run. Snapshot 736 places first successful GOP transfer at 52353 ms. 294 XR10 maps, 1 full, 220 partial, 73 unchanged and 47926488 bytes written. No blank or copy fault counted.",
@@ -149,9 +151,11 @@ limits = [
     "CPU XR10 copies, setup UI and pointer movement were observed. One run without flashing cannot establish a fix. Color fidelity, brightness and sustained use remain unverified."
 ]
 next_action = [
-    "Compare observed trail after stopping the finger with changed paints, shared maps and large writes in one supervised cold 8e97d4c test only if cooling is normal."
+    "Check the Setup timing and software cadence with one supervised cold boot on the original enclosure. Preserve observations separately from counters."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "1 full, 428 partial and 111 unchanged passes. 84896884 bytes written. The last observed screen was Setup Assistant." },
+    { kind = "host", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "NAS and MM1 bash tests/dell-display.sh against GopFramebuffer 2bb3503, plus the MM1 linked-image verifier", result = "17 display checks per host including the actual timer path and late ticks. Confirmed the branch to the software divider. Hardware cadence and heat impact unknown." },
     { kind = "device", reference = "README.md", revision = "3a5926d9185b5c0b0784e62678e8cb55059ba796", command = "Owner observation, Windows update receipt and CRC-verified external snapshots 869 and 870 on 2026-12-28", result = "747 accepted pad activities and 302 changed passes over 8061 ms. The comparable activity-selected window on 595ebf7 had 41 passes in 8030 ms. Counts do not measure scanout, and the gestures differ." },
     { kind = "host", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "NAS and MM1 bash tests/dell-display.sh and bash tests/dell-bench.sh", result = "16 display and 105 lifecycle checks passed on each host. Simulated sharing created three maps across 21 map and cache operations, including in-place content changes." },
     { kind = "device", reference = "README.md", revision = "595ebf7874f6d223aa0eaaf980bfb568355974bd", command = "Owner screen and LED report, Windows update log and CRC-checked external snapshots 735 and 736 on 2026-12-28", result = "41 copies (40 changed) and 457 accepted pad activities from 77037 to 85067 ms. This is 5.11 copy operations per second, not a refresh-rate measurement." },
@@ -182,6 +186,8 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "The 8e97d4c console reported journal enabled=0 next=1 and durable=0. Its Data writes were volatile. The owner authorized an additional 4 GiB file on this specific USB enclosure with temporary fallback.",
+    "691d9f9 checks the exact device size and partition range before allowing the existing journal. Boot requires both matching anchors and record validation. Preserve the prior seed. No implicit reinitialization.",
     "Snapshot 870 recorded 45187 root reads, 879677440 bytes, 1644 data reads and 4423 writes with no reported IO errors or failures. The direct path and storage policy are unchanged for 8e97d4c.",
     "Snapshot 736 on 595ebf7 recorded 213348, 12044, 2332 and 337 pauses at 125, 250, 500 and 1000 us respectively, and 54 earlier extra commits. The latest visible I/O counters logged 45106 reads, 883220480 bytes, no read errors and no Data failures. Console handoff limits their coverage.",
     "The latest b61b22c I/O report logged 31521 root reads, 623075328 bytes, 28512 BOT reads and 19705938 us in the READ(10) payload phase. Zero reported root errors and data failures. These elapsed times cannot measure CPU time or prove a shutdown cause.",
@@ -207,12 +213,14 @@ completion = [
     "macOS base system boots from the external USB root with APFS volumes mounted read-only as designed."
 ]
 limits = [
-    "The first address attempt after reset worked on this unit. The retry path has not run. The USB-C dock is deferred. The internal NVMe is intentionally out of scope for Stage 1."
+    "The direct enclosure is the only supported deployment. The 4 GiB journal is append-only with a 2 GiB RAM overlay budget. No verified hardware recovery yet. Hub and internal NVMe remain deferred."
 ]
 next_action = [
-    "Keep the direct external path. Check IO failures and extra commits on a fresh trial after 870. Keep the hub deferred."
+    "Require the Setup menu and both Data anchors. Verify a new mode 2 cursor and a subsequent replay before claiming durable setup. Never recreate a failed existing journal."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "45352 root reads, 847384576 bytes, 1646 Data reads and 4536 writes without reported IO failures. These writes did not constitute persistent setup." },
+    { kind = "host", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "tests/yoga-data-telemetry.cpp and tests/yoga-worker.py on NAS and MM1, Windows local 4 GiB file exercise", result = "Passed volatile startup, durable commit, replay after missing header, shorter write after interrupted payload, seed mismatch, damaged record and boundary tests. Cross-boot hardware persistence unverified." },
     { kind = "device", reference = "README.md", revision = "3a5926d9185b5c0b0784e62678e8cb55059ba796", command = "Owner observation, Windows update receipt and CRC-verified external snapshots 869 and 870 on 2026-12-28", result = "345703 waits at 125 us, 313 at 250 us, none longer in the reported pacing bins. 69 previous extra snapshots." },
     { kind = "host", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "NAS and MM1 USB transport and logging worker tests plus MM1 controller tests", result = "Five transport checks, one worker check and 32 controller scenarios passed. No new physical boot yet." },
     { kind = "device", reference = "README.md", revision = "595ebf7874f6d223aa0eaaf980bfb568355974bd", command = "Owner screen and LED report, Windows update log and CRC-checked external snapshots 735 and 736 on 2026-12-28", result = "Both slots (735 and 736) passed CRC. The paced path reached the GUI once. Its effect on temperature cannot be separated from the workload." },
@@ -251,6 +259,7 @@ procedure = [
     "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py and package kernel.macho.gpuaddon with the corresponding owner trust cache."
 ]
 findings = [
+    "On 8e97d4c the 89098 to 97130 ms interval had 44 processed frames, 40 with changes and 674 active pad reports. GPU-pending intervals accounted for 7234069 us, busy queries 563369 us. Read windows independently.",
     "Snapshot 870 reports 759 busy and 11622 pending probes. 7452689 us of closed wait intervals follow pending probes. The 68961 to 77022 ms window has 2202103 us of mapping and cache time, 289104 us of compare and write time, and 64150 us of waiting.",
     "8e97d4c keeps the GPU completion gate. The views line separates shared map references, opening, cache maintenance, closing and large paints. A new map request supplies every pointer.",
     "On 595ebf7 one WindowServer start and one Metal open were observed. The display gate reported 294 ready swaps and 154290 deferred probes. That count cannot distinguish a busy query lock from a known unfinished job. It is not a lost-frame count.",
@@ -270,9 +279,11 @@ limits = [
     "GPU self-test and client open succeeded on the owner device. Actual hardware composition and a stable desktop remain unverified. Keep the Dell firmware private."
 ]
 next_action = [
-    "Compare GPU pending time with open, cache, close and large paint time across matched windows. Shared references alone cannot establish acceleration."
+    "Compare cadence, GPU wait, map and copy times as well as visible responsiveness with the observed high-wait interval."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "540 XR10 passes. Total accumulated wait 24320433 us across the boot. Shared references alone did not remove presentation stalls." },
+    { kind = "host", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "MM1 static verification and two-host staged display tests", result = "The software timer slows progressively at 55, 58, 60 and 62 C. Physical PLL and GPU fence handling are unchanged." },
     { kind = "device", reference = "README.md", revision = "3a5926d9185b5c0b0784e62678e8cb55059ba796", command = "Owner observation, Windows update receipt and CRC-verified external snapshots 869 and 870 on 2026-12-28", result = "2834705 us of waits at 83040 to 87058 ms include 2498140 us after pending probes and 336535 us after busy probes. The following 4014 ms include 105764308 bytes written and 2282509 us of compare and write time. These counters do not date a particular screen transition." },
     { kind = "host", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "NAS and MM1 bash tests/dell-display.sh and bash tests/dell-bench.sh", result = "Revalidated same-address content, bounds, map pressure, cleanup and completion behavior with local doubles. Physical map reuse is unverified." },
     { kind = "device", reference = "README.md", revision = "595ebf7874f6d223aa0eaaf980bfb568355974bd", command = "Owner screen and LED report, Windows update log and CRC-checked external snapshots 735 and 736 on 2026-12-28", result = "31292 deferred checks in the 8030 ms activity window. Early console messages alone do not describe scanout after handoff." },
@@ -323,9 +334,10 @@ configuration = [
     "QUP0 SE0, HID register 0x20, active-low TLMM67 and TLMM3. The bounded driver exposes a keyboard and a relative pointer. The short check does not register either device in macOS."
 ]
 procedure = [
-    "Only with normal cooling on a single supervised cold 8e97d4c run, pause two seconds after the GUI appears, move the pad for eight seconds then stop. If available repeat at language selection and try one arrow key."
+    "On one supervised 691d9f9 Setup boot with normal cooling, use the built-in keyboard and pad for language or region selection. Record the furthest page and actual LED behavior."
 ]
 findings = [
+    "The latest confirmed post-copy activity is 7 keyboard and 913 pad reports on 8e97d4c, no rejection or dropped reports. The owner reached the language or region page. The input path stays unchanged for 691d9f9.",
     "On 3a5926d the owner confirmed up and down selection on the language screen and a delayed but functional pointer. 65 keyboard and 3230 pad reports accepted, 14 and 1909 active after the first GOP copy. No refusals or drops.",
     "8e97d4c requests up to three 4 ms sleeps instead of 8 ms after an active post-copy pad submission, renewing on further activity with fresh cool samples. Keep the existing GPIO gate. Group from first accepted pad activity through the next changed copy, which may be unrelated animation.",
     "On 595ebf7 both ports were polled 12953 times. All 822 pad activity reports were accepted by IOHID, 639 after the first transfer. No keyboard frames or drops. The owner reports delayed, intermittent pointer tracking on the built-in pad.",
@@ -347,9 +359,11 @@ limits = [
     "Built-in arrows worked in the language picker on 3a5926d. Full keyboard coverage, clicking, gestures, touchscreen, multimedia, sustained cooling and pointer latency remain unverified."
 ]
 next_action = [
-    "Check active post-copy reports, fast sleeps, grouped pad-to-paint time and observed trail separately. An unrelated animation can finish a timing group."
+    "Check the post-copy counts, grouped paint intervals, usable inputs and the software timer band. Document missing evidence explicitly."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "47 measured groups from first accepted pad activity to a later changed copy, 44 at least 66 ms. These aggregates do not measure cursor latency." },
+    { kind = "host", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "NAS and MM1 bash tests/dell-bench.sh plus MM1 IOHID build checks", result = "114 checks on both hosts, 334 layout checks and 72 original HID bindings. Setup usability still needs device testing." },
     { kind = "device", reference = "README.md", revision = "3a5926d9185b5c0b0784e62678e8cb55059ba796", command = "Owner observation, Windows update receipt and CRC-verified external snapshots 869 and 870 on 2026-12-28", result = "413 polls and 412 active pad reports over 69466 to 73511 ms suggest little polling headroom. Reports alone cannot show cursor latency." },
     { kind = "host", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "NAS and MM1 bash tests/dell-display.sh and bash tests/dell-bench.sh", result = "Tested burst renewal, idle return, stale and warm suppression, and grouped paint timing. Both hosts passed." },
     { kind = "device", reference = "README.md", revision = "595ebf7874f6d223aa0eaaf980bfb568355974bd", command = "Owner screen and LED report, Windows update log and CRC-checked external snapshots 735 and 736 on 2026-12-28", result = "Motion was available. Keyboard action during the GUI was not established. Activity submissions and cursor presentation are separate observations." },
@@ -443,6 +457,8 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "Trial 871 last committed at 111716 ms in run. Peak 64.2 C, last monitor readings 63.8 then 61.0 C, six checks at or above 63 C. The owner reported automatic power-off with LED out, no unusual perceived heat and uncertain fan operation. No deadline, hot or sensor loss marker was durable.",
+    "691d9f9 allows 180 s to first successful copy and then 900 s once. The 50-point 5 ms guard, 65 C threshold and approximately 200 ms interval remain. A stale monitor requests the slowest software cadence. No EC writes.",
     "Trial 737 ended with a deadline request recorded at 120106 ms. Peak 59.4 C, last two samples 53.8 C, 612 checks, three retries including two third rounds. The owner felt no unusual heat. Fan state and physical power-off time were not established. No change to the 120 s budget or the 50-point 65 C policy.",
     "After the 595ebf7 GUI the machine powered off with the power LED out and unknown fan state. The last run record was 113177 ms. Peak and latest were 63.8 C, previous 63.4 C. Peak at bank 0 point 4. 15 of 578 checks reached 63 C. All 169 immediate rereads recovered. Maximum check time 1242 us, longest gap 201172 us.",
     "3a5926d adds worker snapshots from 108000 to under 120000 ms. No change to monitor, 50 points, three rounds, 5000 us, 65 C, total 120 s or the immediate thermal shutdown path. No fan, voltage or firmware writes.",
@@ -466,9 +482,11 @@ limits = [
     "There is no fan control, RPM telemetry or EC or PMIC write. Windows airflow does not establish cooling in the port. Sensor calibration, sustained protection and the cause of the earlier black screen remain unknown."
 ]
 next_action = [
-    "Require normal cooling before one supervised cold test. Keep all existing limits. Compare new peak, monitor gaps and stopping marker with observed fan and LED state."
+    "Check fresh peak and cadence changes on a supervised cold test. Stop for abnormal heat. Confirm the actual stopping marker separately from measured or perceived temperature."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "571 checks with max acquisition 1253 us and maximum monitor gap 201169 us. Shutdown reason unknown. The earlier trial 737 did have a deadline marker." },
+    { kind = "host", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "NAS and MM1 tests/dell-bench.sh, including cases 71 through 79", result = "The observed 52980 ms first copy simulated a 952980 ms timeout. Tests retained immediate stops after 360 s for heat, invalid point and slow acquisition, and no extension after late or repeated copies." },
     { kind = "device", reference = "README.md", revision = "3a5926d9185b5c0b0784e62678e8cb55059ba796", command = "Owner observation, Windows update receipt and CRC-verified external snapshots 869 and 870 on 2026-12-28", result = "Both slots verify. 204 immediate rereads recovered, max check 2390 us and maximum monitor gap 201181 us. No reason established for prior early shutdowns." },
     { kind = "host", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "NAS and MM1 bash tests/dell-bench.sh", result = "105 checks on each host. Shorter input sleeps require two valid readings below 61 C and age at most 400 ms for the latest. No fan control tested." },
     { kind = "device", reference = "README.md", revision = "595ebf7874f6d223aa0eaaf980bfb568355974bd", command = "Owner screen and LED report, Windows update log and CRC-checked external snapshots 735 and 736 on 2026-12-28", result = "No persisted panic, hot, sensor loss or deadline marker. A roughly 6.82 s gap to the deadline and rapid thermal stops that skip flush prevent attribution." },
@@ -506,6 +524,7 @@ procedure = [
     "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "Verified slots 986 and 987 share first sequence 871. 691d9f9 adds setup and data counters without storing account details, key contents or coordinates in those rows.",
     "The verified slots 869 and 870 share trial start 737. The latest contains the deadline marker. 8e97d4c adds padtime and views counters without logging keys, coordinates or surface addresses.",
     "The latest CRC-valid trial starts at 623. The prior trials start at 579 and 602. Snapshot 736 has 111 paired video, guard, UI, pace, pulse, run and current trail rows. The final phase is run with stop=0. Snapshot sequence is independent of the version.",
     "The 3a5926d render row counts intervals between queries on the same request by prior reason. Microseconds include scheduling. Completed waits, map plus flush, copy plus barrier and retirement notifications have separate totals. The reader validates chronology and pairs video and trail in one boot.",
@@ -528,9 +547,11 @@ limits = [
     "No fan telemetry. The first successful display copy cannot identify Hello. Emergency stops may preempt persistence. A run line alone cannot establish the cause."
 ]
 next_action = [
-    "Require an 8e97d4c menu and a verified new trial after 870. Compare padtime, views, render, pace, pulse, guard, trail, storage, video and UI. Record missing markers as unknown."
+    "Require a new trial after 987, the correct 691d9f9 menu and setup counters. Match current elapsed time, first GOP copy, Data mode and cursor with the observed screen."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "Latest body 280125 bytes, verified CRC, no panic. The 111716 ms record was still running." },
+    { kind = "host", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Windows Test-BootLog.ps1 plus direct read of snapshot 987", result = "16 regression groups passed, including extended deadlines, four Data states, stale or contradictory evidence and legacy reports." },
     { kind = "device", reference = "README.md", revision = "3a5926d9185b5c0b0784e62678e8cb55059ba796", command = "Owner observation, Windows update receipt and CRC-verified external snapshots 869 and 870 on 2026-12-28", result = "Latest slot 280482 bytes, verified CRC, panic flag zero. Render counters are sampled independently of the input and video counters." },
     { kind = "host", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Windows Test-BootLog.ps1, Read-BootLog.ps1 and Show-ThenaResult.ps1 on fixtures and the direct external log", result = "Reader regression and historical snapshot 870 passed. No physical 8e97d4c trial yet." },
     { kind = "device", reference = "README.md", revision = "595ebf7874f6d223aa0eaaf980bfb568355974bd", command = "Owner screen and LED report, Windows update log and CRC-checked external snapshots 735 and 736 on 2026-12-28", result = "Both committed slots passed CRC and agree on the trial. No persisted shutdown cause. The Windows reader reconstructed the busiest approximately eight-second window." },
@@ -567,6 +588,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "8e97d4c is the most recent hardware result. 691d9f9 was built locally on MM1. The Setup update keeps all old payloads and can select a volatile 691d9f9 or restore 8e97d4c without resetting the journal.",
     "Windows verified the 3a5926d menu. MM1 built 8e97d4c for 26C5035r. The additive kit preserves 3a5926d and performs no historical cleanup. No hosted build.",
     "The owner ran the verified 595ebf7 update. Its transcript confirms removal of 56 known older files and final free space 1834164224 bytes. No additional cleanup is included in the next update.",
     "3a5926d was built locally on MM1 at 26C5035r. Prelink mapping is complete with no missing or stubbed entries. loadable and runtime_qualified remain false. The 20-file Windows kit pins both menus and keeps the eight 595ebf7 fallback files. No change to root, log extents, loader, internal drive, or Windows boot.",
@@ -590,12 +612,14 @@ completion = [
     "CI produces a sha-verified ESP zip on every push to main."
 ]
 limits = [
-    "Last hardware evidence is 3a5926d. 8e97d4c passed the local build and Windows simulation. No hosted CI or 8e97d4c hardware boot."
+    "Last hardware evidence is 8e97d4c. 691d9f9 passed local build and Windows deployment simulation. No hosted CI or hardware qualification for 691d9f9."
 ]
 next_action = [
-    "Require a verified 8e97d4c menu on the same direct external USB-C enclosure. Keep 3a5926d as fallback and retain all existing files."
+    "Verify the Setup menu with its pinned template and measured Data extent on the direct external drive. Keep the 8e97d4c fallback and temporary 691d9f9 option."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "Pinned Windows update receipt and USB snapshot 987 matched the 8e97d4c workflow." },
+    { kind = "host", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "MM1 offline build and static verification, Windows kit simulation and direct non-elevated preflight", result = "Kernel 9e227c1f16fe3c783df863c3033cdd42b577c15fdb70e9cd595428c8beba04b3. 37 static checks, 21 kit file checks and a 4 GiB simulated deployment with damaged-anchor restore passed. Staging does not prove a hardware boot." },
     { kind = "device", reference = "README.md", revision = "3a5926d9185b5c0b0784e62678e8cb55059ba796", command = "Owner observation, Windows update receipt and CRC-verified external snapshots 869 and 870 on 2026-12-28", result = "Direct middle USB-C update receipt for 3a5926d. Verified external log slots 869 and 870." },
     { kind = "host", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "MM1 local build and kernel checks, Windows Test-Update.ps1 and direct read-only preflight", result = "Kernel 2de6f3d994af2238099bb640bb651833020b17b49ba9ebab6312181824cc1178. 334 HID layout checks and 33 kernel checks passed. Full staging, menu restore, low space and refusal tests passed. Preflight saw 1529389056 bytes free for 304771072 plus reserve." },
     { kind = "device", reference = "README.md", revision = "595ebf7874f6d223aa0eaaf980bfb568355974bd", command = "Owner screen and LED report, Windows update log and CRC-checked external snapshots 735 and 736 on 2026-12-28", result = "The 595ebf7 menu was read back successfully before the GUI attempt. The next update has not been applied." },
