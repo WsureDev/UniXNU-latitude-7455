@@ -23,7 +23,8 @@ template<class Io> struct Bus {
     Stage stage;
     bool broken;
     uint32_t pins[4], vote, s0, parent, proto, clk, scl, state, rxDepth, last;
-    uint32_t inheritedMask, added;
+    uint32_t inheritedMask, added, m, s, core, twice, disabled, sel, txLevel, rxLevel;
+    static constexpr uint32_t cancelCmd=1u<<2, abortCmd=1u<<1; // bit 0 disables the master
     unsigned done, errors, checkedReg[Ports], checkedSize[Ports];
     static constexpr uint32_t active = 0x1001, irqErrors = 0x33007e3e;
     static constexpr uint32_t cmd = 0x600, irq = 0x610, clear = 0x618, count = 0x804;
@@ -59,18 +60,15 @@ template<class Io> struct Bus {
         added = need & ~vote;
         if (added && !io->write(votes,0x20,vote|added)) return fail(Fault);
         io->delay(50);
-        uint32_t m, s, core, twice;
         if (!read(ahb,0,m) || !read(ahb,4,s) || !read(ahb,8,core) ||
             !read(ahb,0x18,twice) || !read(functional,4,s0)) return false;
         if ((m|s|core|twice|s0) & 0x80000000u) return false;
         stage = Protocol;
-        uint32_t disabled, sel;
         if (!rd(0x68,proto) || !rd(0x64,disabled) || !rd(0x7c,sel)) return false;
         if (((proto>>8)&255)!=3 || (disabled&1) || (sel&7)) return false;
         stage = Busy;
-        uint32_t tx, rx;
-        if (!rd(0x40,state) || !rd(0x800,tx) || !rd(count,rx)) return false;
-        if ((state&active) || (tx&0x0fffffff) || (rx&0x1ffffff)) return false;
+        if (!rd(0x40,state) || !rd(0x800,txLevel) || !rd(count,rxLevel)) return false;
+        if ((state&active) || (txLevel&0x0fffffff) || (rxLevel&0x1ffffff)) return false;
         stage = Fifo;
         uint32_t param;
         if (!rd(0xe28,param)) return false;
@@ -102,8 +100,8 @@ template<class Io> struct Bus {
         if (!broken) {
             uint32_t v;
             if (rd(0x40,v) && (v&1)) {
-                for (unsigned action=1; action<=2 && !broken; ++action) {
-                    if (!wr(0x604,action)) break;
+                for (unsigned attempt=0; attempt<2 && !broken; ++attempt) {
+                    if (!wr(0x604,attempt ? abortCmd : cancelCmd)) break;
                     for (unsigned n=0; n<100; ++n) {
                         io->delay(10);
                         if (!rd(0x40,v) || !(v&1)) break;
@@ -122,7 +120,9 @@ template<class Io> struct Bus {
             !((!send && n>=2 && checkedSize[p]==n) || (send==2 && n==30 && get16(tx)==0x20) ||
               (send==4 && !n && checkedReg[p] && get16(tx)==checkedReg[p] && tx[2]==0 && (tx[3]==8 || tx[3]==1)))) return false;
         const uint32_t a = uint32_t(address(p))<<9;
-        if (!rd(0x40,state) || (state&active)) return stop(Busy);
+        if (!rd(0x40,state)) return false;
+        // We have not submitted a command. Never cancel another owner's work.
+        if (state&active) return fail(Busy);
         if (send) {
             uint32_t word=0;
             for (unsigned i=0; i<send; ++i) word |= uint32_t(tx[i]) << (8*i);

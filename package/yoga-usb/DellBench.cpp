@@ -17,7 +17,7 @@ extern "C" uint64_t xhci_now_us(void);
 namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
-constexpr bool shortCheck = false;
+constexpr bool shortCheck = true;
 constexpr unsigned runSeconds = shortCheck ? 7 : 120;
 
 struct Mmio {
@@ -109,20 +109,27 @@ static int32_t psci(uint32_t op,uint32_t arg) {
 
 static bool measure(bool log) {
     Thermal t={};
-    t.sample(thermalIO);
+    unsigned scans=0;
+    do {
+        if (scans) IOSleep(1);
+        t.sample(thermalIO);
+        if (t.high>load(maxDC)) set(maxDC,t.high);
+        inc(samples);
+        ++scans;
+    } while (scans<3 && t.retryable() && xhci_now_us()<until);
     set(latest,t.high);
-    if (t.high>load(maxDC)) set(maxDC,t.high);
-    inc(samples);
     if (log || !t.safe()) {
         for (unsigned i=0; i<banks; ++i)
-            printf("Thena TSENS%u ver=%x ctrl=%x ready=%u valid=%x max_dC=%u fault=%u format_or_range=%u\n",
-                i,t.version[i],t.ctrl[i],(t.ready>>i)&1,t.valid[i],t.maxDC[i],(t.fault>>i)&1,(t.rejected>>i)&1);
+            printf("Thena TSENS%u ver=%x ctrl=%x ready=%u valid=%x max_dC=%u fault=%u format_or_range=%u trdy=%u enabled=%x missing=%x scans=%u\n",
+                i,t.version[i],t.ctrl[i],(t.ready>>i)&1,t.valid[i],t.maxDC[i],(t.fault>>i)&1,(t.rejected>>i)&1,
+                (t.trdy>>i)&1,t.enabled(i),t.missing(i),scans);
     }
     return t.safe();
 }
 static void guard() {
     if (xhci_now_us()>=until) off("deadline");
     if (!measure(false)) off(load(latest)>=limitDC ? "hot" : "sensor-loss",shortCheck);
+    if (xhci_now_us()>=until) off("deadline");
 }
 static void monitor(void *,wait_result_t) {
     for (;;) {
@@ -140,7 +147,11 @@ static void hardware() {
     printf("Thena GENI mapped=%u stage=%u pins=%x/%x/%x/%x vote=%x added=%x cbcr=%x rcg=%x proto=%x clk=%x scl=%x state=%x depth=%u\n",
         unsigned(mapped),load(health),bus.pins[0],bus.pins[1],bus.pins[2],bus.pins[3],bus.vote,bus.added,
         bus.s0,bus.parent,bus.proto,bus.clk,bus.scl,bus.state,bus.rxDepth);
-    if (!opened) return;
+    if (!opened) {
+        printf("Thena GENI blocked ahb=%x/%x core=%x/%x disabled=%x sel=%x tx=%x rx=%x\n",
+               bus.m,bus.s,bus.core,bus.twice,bus.disabled,bus.sel,bus.txLevel,bus.rxLevel);
+        return;
+    }
     // Read both descriptors before issuing the first HID command. A bad
     // descriptor cannot supply a command register or a read length.
     unsigned identified=0;
@@ -238,6 +249,8 @@ static void begin() {
     if (!measure(true)) off(load(latest)>=limitDC ? "hot" : "invalid");
     status("measured");
     yoga_bootlog_critical();
+    // Cover both the diagnostic flush and the transition to writable GENI.
+    guard();
     hardware();
     status("probe");
     yoga_bootlog_critical();

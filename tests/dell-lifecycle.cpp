@@ -38,10 +38,19 @@ struct FakeHardware {
         if (isSensor) {
             unsigned state=0;
             if (scenario==3) state=7;        // exactly 65 C
-            if (scenario==4) state=4;        // not ready
+            if (scenario==4) state=4;        // TRDY=0, all 50 synthetic status words valid
             if (scenario==5) state=2;        // raw code mode
             if (scenario==10 && clockUs>400000) state=1;
             if (scenario==11 && clockUs>600000) state=7;
+            if (scenario==14) state=9; // TRDY=0, no VALID
+            if (scenario==15) state=clockUs<2000 ? 9:4;
+            if (scenario==16) state=10; // hot GPU, missing CPU
+            if (scenario==17) state=11;
+            if (scenario==18) state=clockUs==1000 ? 14:5; // disjoint holes
+            if (scenario==19 && syncs>=2) state=9; // loss before bus activation
+            if (scenario==20) state=13; // status MMIO fault
+            if (scenario==21) state=3;  // missing enable bit
+            if (scenario==22) state=5;  // TRDY=1, missing GPU
             Sensors fake{state};return fake.read(base,off,v);
         }
         assert(base!=0xb94000);
@@ -90,22 +99,27 @@ int main(int argc,char **argv) {
     } catch (const PowerOff &) {
         const char *phase="";
         switch (scenario) {
-            case 0:case 12:phase=shortCheck?"complete":"deadline";break;
+            case 0:case 4:case 12:case 15:phase=shortCheck?"complete":"deadline";break;
             case 1:phase="off-unconfirmed";break;
             case 2:phase="unmapped";break;
-            case 3:case 11:phase="hot";break;
-            case 4:case 5:phase="invalid";break;
+            case 3:case 11:case 16:phase="hot";break;
+            case 5:case 14:case 17:case 18:case 20:case 21:case 22:phase="invalid";break;
             case 6:case 7:case 8:phase="no-input";break;
             case 9:phase=shortCheck?"complete":"no-monitor";break;
-            case 10:phase="sensor-loss";break;
+            case 10:case 19:phase="sensor-loss";break;
             case 13:phase="log-unavailable";break;
             default:assert(false);
         }
         assert(trace.find(string("Thena ")+phase+" ")!=string::npos);
         assert(clockUs<=uint64_t(runSeconds)*1000000+200000);
-        if (scenario<6 && scenario!=0) assert(!mappedInput && !busIO.q.sends);
+        if (scenario==14 || scenario==18 || scenario==22) assert(clockUs==2000 && load(samples)==3);
+        if (scenario==19) assert(clockUs==2000 && load(samples)==4);
+        if (scenario==16 || scenario==17 || scenario==20 || scenario==21)
+            assert(!clockUs && load(samples)==1);
+        if ((scenario>=1 && scenario<=5 && scenario!=4) || scenario==13 || scenario==14 || scenario>=16)
+            assert(!mappedInput && !busIO.q.sends && !busIO.q.writes);
         if (shortCheck) assert(!armed && !dell_input_mask() && !load(delivered[0]));
-        if (scenario==0 || scenario==12) {
+        if (scenario==0 || scenario==4 || scenario==12 || scenario==15) {
             assert(syncs>=3 && clockUs>=uint64_t(runSeconds)*1000000);
             assert(load(reported[0])==1 && load(reported[1])==unsigned(scenario!=12));
         }

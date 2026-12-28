@@ -14,24 +14,39 @@ static void desc(uint8_t *b,Port p) {
 }
 struct Sensors {
     unsigned condition=0;
+    unsigned statusReads=0;
     bool read(unsigned addr,unsigned off,uint32_t &v) {
         if (condition==1) return false;
+        // Only version, control and TRDY are reproduced from snapshot 388.
+        // Status values below are synthetic: the previous image skipped them.
+        const uint32_t ctrl[] = {0x9d60fff9,0x9d603ff9,0x9d603ff9,0x9d63fff9};
         if (addr>=srotBase(0) && addr<=srotBase(3)) {
             assert(off==0 || off==4);
-            v=off ? ((0xffffu<<3)|1|(1<<21)) : 2u<<28;
+            v=off ? ctrl[(addr-srotBase(0))/4096] : 0x20080000;
             if (off && condition==2) v&=~(1u<<21);
             if (off && condition==3) v&=~(1u<<4);
+            if (!off && condition==11) v=0x10080000;
+            if (off && condition==12) v|=2;
+            if (off && condition==15) v|=(1u<<18);
+            if (off && condition==17) v&=~1u;
             return true;
         }
         assert(addr>=tmBase(0) && addr<=tmBase(3));
-        assert(off==0xe4 || (off>=0xa0 && off<=0xdc));
-        if (off==0xe4) v=condition==4?0:1;
+        assert(off==0xe4 || (off>=0xa0 && off<=0xdc && off%4==0));
+        if (off==0xe4) v=(condition==4 || condition==9 || condition==10) ? 0:1;
         else {
+            ++statusReads;
+            assert(ctrl[(addr-tmBase(0))/4096] & (8u<<((off-0xa0)/4)));
             v=(1u<<21)|483u;
+            if (condition==9) v=483; // stable value without VALID
+            if (condition==10 && addr==tmBase(0) && off==0xa4) v=0;
+            if (condition==13 && addr==tmBase(2) && off==0xa8) return false;
+            if (condition==14 && addr==tmBase(0) && off==0xd0) v=0;
+            if (condition==16 && addr==tmBase(3) && off==0xd8) v=(1u<<21)|1501;
             if (addr==tmBase(3) && off==0xb4) {
                 if (condition==5) v=0;
                 if (condition==6) v=(1u<<21)|0xfff;
-                if (condition==7) v=(1u<<21)|650;
+                if (condition==7 || condition==10) v=(1u<<21)|650;
                 if (condition==8) v=(1u<<21)|649;
             }
         }
@@ -41,16 +56,28 @@ struct Sensors {
 static void sensors() {
     Thermal t={};
     assert(Thermal::decode(0xffe)==-2 && Thermal::decode(0x7ff)==2047);
-    for (unsigned i=0; i<=8; ++i) {
-        Sensors s{i}; t.sample(s); assert(t.safe()==(i==0 || i==8));
-        if (i==0) assert(t.high==483);
+    for (unsigned i=0; i<=17; ++i) {
+        Sensors s{i}; t.sample(s); assert(t.safe()==(i==0 || i==4 || i==8));
+        assert(t.retryable()==(i==5 || i==9 || i==14));
+        if (i==0 || i==4) {
+            assert(t.high==483 && t.ready==15 && s.statusReads==50);
+            assert(t.trdy==(i==4 ? 0u:15u));
+        }
         if (i==7) assert(t.high==650 && t.complete());
+        if (i==8) assert(t.high==649);
+        if (i==9) assert(!t.high && !t.ready && s.statusReads==50);
+        if (i==10) assert(t.high==650 && t.missing(0)==2);
+        if (i==13) assert(t.fault==4);
+        if (i==14) assert(t.missing(0)==0x1000);
+        if (i==2 || i==3 || i==11 || i==12 || i==15 || i==17)
+            assert(!s.statusReads && t.rejected==15);
     }
 }
 
 struct Model {
     unsigned problem=0, op=0, selected=0, n=0, pop=0, writes=0, sends=0, polls=0, clock=0;
-    bool fed=false;
+    unsigned cancels=0, aborts=0;
+    bool fed=false, configured=false;
     uint8_t data[inputMax]={};
     void delay(unsigned us) { assert(us<=50); assert(++polls<1500); }
     bool read(uint32_t a,unsigned r,uint32_t &v) {
@@ -65,12 +92,15 @@ struct Model {
         assert(a==engine);
         switch (r) {
             case 0x68: v=problem==4?0:0x300;break;
-            case 0x40: v=problem==5?1:0;break;
+            case 0x40:
+                if (problem==5 || (problem==15 && configured) ||
+                    (sends && ((problem==13 && !cancels) || (problem==14 && !aborts) || problem==16))) v=1;
+                break;
             case 0xe28:v=(problem==6?2:16)<<16;break;
             case 0x48: v=0x21;break;
             case 0x278:v=problem==7?1:0x503018;break;
             case 0x610:
-                if (problem==8) v=0;
+                if (problem==8 || problem>=13) v=0;
                 else if (problem==9) v=0x401;
                 else if (op==1 && !fed) v=1u<<30;
                 else v=1;
@@ -88,6 +118,12 @@ struct Model {
         assert(a==engine || (a==votes && r==0x20));
         if (a==votes) { clock=v; assert(v==(8|0x7c0)); return true; }
         ++writes;
+        if (r==0x614) configured=true;
+        if (r==0x604) {
+            assert(sends && problem!=15);
+            if (!cancels) { assert(v==4); ++cancels; }
+            else { assert(v==2 && !aborts); ++aborts; }
+        }
         if (r==0x270) n=v;
         if (r==0x600) {
             op=v>>27; selected=(v>>9)&0x7f;fed=false;
@@ -104,7 +140,7 @@ struct Model {
     }
 };
 static void transfer() {
-    for (unsigned i=0; i<13; ++i) {
+    for (unsigned i=0; i<17; ++i) {
         Model m{i}; Bus<Model> bus={};
         bool ok=bus.open(m);
         if ((i>=1 && i<=7) || i==12) {
@@ -116,6 +152,10 @@ static void transfer() {
         Endpoint k={},p={};
         if (i!=0) {
             assert(!bus.identify(Keys,k) && bus.broken);
+            if (i==13 || i==14 || i==16) {
+                assert(m.cancels==1 && m.aborts==unsigned(i!=13) && bus.stage==Timeout);
+            }
+            if (i==15) assert(!m.cancels && !m.aborts && !m.sends && bus.stage==Busy);
             unsigned sends=m.sends;
             assert(!bus.identify(Pad,p) && sends==m.sends);
             continue;
