@@ -38,6 +38,8 @@ extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
 extern volatile int native_iogpu_load_status;
 extern void yoga_software_aes_probe(void);
 extern void yoga_ethernet_probe(void);
+extern void dell_hid_start(void);
+extern void dell_gop_copy(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
 
@@ -139,6 +141,7 @@ void native_legacy_display_late_probe(void) {
     if (data) data->release();
     // Unblock AppleImage4 (/defaults expert lock) and IOTimeSyncFamily/clocksyncd (WindowServer).
     yoga_software_aes_probe();
+    dell_hid_start();
     yoga_ethernet_probe();
 }
 
@@ -161,7 +164,10 @@ bool native_legacy_gpu_offer(void *, IOMemoryDescriptor *mem, uint64_t stride,
 void native_legacy_transfer_observed(IOReturn rc, const void *, uint64_t bytes) {
     if (rc || !bytes) {
         if (count(faults) <= 3) IOLog("Yoga FB: transfer=%x bytes=%llu\n", (unsigned)rc, bytes);
-    } else if (count(copied) == 1) IOLog("Yoga FB: first GOP copy bytes=%llu\n", bytes);
+    } else if (count(copied) == 1) {
+        dell_gop_copy();
+        IOLog("Yoga FB: first GOP copy bytes=%llu\n", bytes);
+    }
 }
 void native_legacy_registration_observed(IOService *) { IOLog("Yoga FB: registered\n"); }
 void native_legacy_swap_stage(unsigned s) { __atomic_store_n(&stage, s, __ATOMIC_RELAXED); }

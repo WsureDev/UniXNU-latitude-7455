@@ -28,5 +28,7 @@ for mode in true false;do
     for i in {0..32};do "$work/runner" "$i";done
     if [[ $mode == true ]];then
         for i in {33..48};do "$work/runner" "$i";done
+    else
+        for i in {49..59};do "$work/runner" "$i";done
     fi
 done

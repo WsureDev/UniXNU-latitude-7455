@@ -20,7 +20,8 @@ extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
 void dell_hid_ctor(void) __asm__("__GLOBAL__sub_I_DellHid.cpp");
 unsigned dell_input_mask(void);
 void dell_input_pump(unsigned,bool (*)(unsigned,const uint8_t *,unsigned));
-void dell_hid_start(void);
+void dell_hid_launch(void);
+void dell_hid_checkpoint(Thena::HidStage);
 }
 static_assert(sizeof(IOHIDDevice)==DELL_HID_SIZE,"IOHIDDevice header and target size must agree");
 
@@ -88,11 +89,11 @@ OSDefineMetaClassAndStructors(DellThenaHID,IOHIDDevice)
 
 namespace {
 DellThenaHID *device[Thena::Ports];
-unsigned once;
 bool sendInput(unsigned i,const uint8_t *p,unsigned n) {
     return i<Thena::Ports && device[i] && device[i]->submit(p,n);
 }
 unsigned attachInput() {
+    dell_hid_checkpoint(Thena::Family);
     const auto family=OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     auto name=OSSymbol::withCString("IOHIDDevice");
     auto meta=name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
@@ -100,18 +101,22 @@ unsigned attachInput() {
     const unsigned size=meta ? meta->getClassSize() : 0;
     IOLog("Thena IOHIDFamily load=%x size=%u\n",unsigned(family),size);
     if (size!=DELL_HID_SIZE) return 0;
+    dell_hid_checkpoint(Thena::EventDriver);
     const auto event=OSKext::loadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver",
         true,false,kOSKextExcludeNone,kOSKextExcludeNone,nullptr);
+    dell_hid_checkpoint(Thena::Resource);
     auto *match=IOService::serviceMatching("IOHIDResource");
     auto *resource=match ? IOService::waitForMatchingService(match,5000000000ULL) : nullptr;
     OSSafeReleaseNULL(match);
     IOLog("Thena IOHIDEventDriver load=%x resource=%u\n",unsigned(event),unsigned(resource!=nullptr));
     if (!resource) return 0;
+    dell_hid_checkpoint(Thena::MetaClass);
     void *handle=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {resource->release(); return 0;}
     dell_hid_ctor();
     const auto rc=OSMetaClass::postModLoad(handle);
     if (rc) {resource->release(); IOLog("Thena IOHID class=%x\n",unsigned(rc)); return 0;}
+    dell_hid_checkpoint(Thena::Attaching);
     unsigned result=0;
     for (unsigned i=0;i<Thena::Ports;++i) {
         if (!(dell_input_mask()&(1u<<i))) continue;
@@ -134,13 +139,17 @@ unsigned attachInput() {
 }
 void inputThread(void *,wait_result_t) {
     const unsigned mask=attachInput();
-    if (mask) dell_input_pump(mask,sendInput);
+    // A failed match must be distinguishable from silent hardware.
+    // Continue reading both verified devices, send only to started ones.
+    dell_input_pump(mask,sendInput);
     thread_terminate(current_thread());
 }
 }
-extern "C" void dell_hid_start(void) {
-    if (!dell_input_mask() || __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL)) return;
+extern "C" void dell_hid_launch(void) {
     thread_t thread=nullptr;
     if (kernel_thread_start(inputThread,nullptr,&thread)==KERN_SUCCESS) thread_deallocate(thread);
-    else IOLog("Thena IOHID worker unavailable\n");
+    else {
+        dell_hid_checkpoint(Thena::NoWorker);
+        IOLog("Thena IOHID worker unavailable\n");
+    }
 }

@@ -13,11 +13,13 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *,uint32_t,uint64_t *);
 extern "C" void yoga_bootlog_critical(void);
 extern "C" void yoga_bootlog_putc(char);
 extern "C" uint64_t xhci_now_us(void);
+extern "C" void dell_bootlog_row(const char *,unsigned);
+extern "C" void dell_hid_launch(void);
 
 namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
-constexpr bool shortCheck = true;
+constexpr bool shortCheck = false;
 constexpr unsigned runSeconds = shortCheck ? 7 : 120;
 
 struct Mmio {
@@ -72,7 +74,7 @@ static Translator decode[Ports];
 static unsigned maxDC, latest, samples, usable, published, reported[Ports], delivered[Ports], drops, health;
 static unsigned empty[Ports], failures[Ports];
 static uint64_t until;
-// Single poller. These counters are emitted only by the short run on exit.
+// One poller. The desktop monitor uses atomic loads of shared counters.
 // A reset acknowledgement is never a sample. No input contents are logged.
 struct InputStats {
     unsigned polls, low, reads, idle, other, bad, reset, active;
@@ -101,15 +103,55 @@ static inline unsigned load(const unsigned &x) {return __atomic_load_n(&x,__ATOM
 static inline void set(unsigned &x,unsigned n) {__atomic_store_n(&x,n,__ATOMIC_RELEASE);}
 static inline void inc(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);}
 
+// Both USB validation and the late display callback can finish first.
+// Only the thread that observes the second prerequisite starts IOHID.
+static unsigned joined, bridgeStage, monitoring, stopping;
+static uint64_t firstCopyUs, publishedUs;
+static unsigned acceptedActive[Ports], afterCopy[Ports], refused[Ports];
+static void signalReady(unsigned bit) {
+    if (shortCheck) return;
+    const unsigned previous=__atomic_fetch_or(&joined,bit,__ATOMIC_ACQ_REL);
+    if (previous!=3 && (previous|bit)==3 && load(usable)) {
+        set(bridgeStage,Launch);
+        dell_hid_launch();
+    }
+}
+static unsigned relativeMillis(uint64_t tick) {
+    const uint64_t start=until-uint64_t(runSeconds)*1000000;
+    if (!tick || tick<=start) return 0;
+    return unsigned((tick-start)/1000);
+}
+
+static void bridgeStatus() {
+    // Read subsets before their parent counters. Only one poller updates
+    // them, and the monitor never waits for a stalled IOHID command gate.
+    const unsigned postK=load(afterCopy[0]), postP=load(afterCopy[1]);
+    const unsigned okK=load(acceptedActive[0]), okP=load(acceptedActive[1]);
+    const unsigned activeK=load(inputStats[0].active), activeP=load(inputStats[1].active);
+    const unsigned failK=load(refused[0]), failP=load(refused[1]);
+    const unsigned readsK=load(inputStats[0].reads), readsP=load(inputStats[1].reads);
+    const unsigned lowK=load(inputStats[0].low), lowP=load(inputStats[1].low);
+    const uint64_t copy=__atomic_load_n(&firstCopyUs,__ATOMIC_ACQUIRE);
+    const uint64_t attached=__atomic_load_n(&publishedUs,__ATOMIC_ACQUIRE);
+    char line[352];
+    int n=snprintf(line,sizeof line,
+        "\nThena UI elapsed_ms=%u join=%u step=%u gop=%u copy_ms=%u hid_ms=%u polls=%u/%u low=%u/%u reads=%u/%u active=%u/%u accepted=%u/%u after=%u/%u refused=%u/%u\n",
+        relativeMillis(xhci_now_us()),load(joined),load(bridgeStage),unsigned(copy!=0),
+        relativeMillis(copy),relativeMillis(attached),load(inputStats[0].polls),load(inputStats[1].polls),
+        lowK,lowP,readsK,readsP,activeK,activeP,okK,okP,postK,postP,failK,failP);
+    if (n>0 && n<int(sizeof line)) dell_bootlog_row(line,unsigned(n));
+}
+
 // Aggregate statistics only, never raw reports, text, coordinates or modifiers.
 // Use the same independent channel as the boot log writer after console handoff.
 static void status(const char *phase) {
+    if (!shortCheck && load(monitoring)) bridgeStatus();
     char line[224];
     int n=snprintf(line,sizeof line,
         "\nThena %s short=%u temp_dC=%u peak_dC=%u samples=%u bus=%u hw=%u hid=%u frames=%u/%u sent=%u/%u drop=%u\n",
         phase,unsigned(shortCheck),load(latest),load(maxDC),load(samples),load(health),load(usable),
         load(published),load(reported[0]),load(reported[1]),load(delivered[0]),load(delivered[1]),load(drops));
-    for (int i=0; i<n && i<int(sizeof line)-1; ++i) yoga_bootlog_putc(line[i]);
+    if (n>0 && n<int(sizeof line)) dell_bootlog_row(line,unsigned(n));
 }
 
 static int32_t psci(uint32_t op,uint32_t arg) {
@@ -123,6 +165,7 @@ static int32_t psci(uint32_t op,uint32_t arg) {
 }
 
 [[noreturn]] static void off(const char *why, bool flush=true) {
+    set(stopping,1);
     if (shortCheck && (inputStats[0].polls || inputStats[1].polls)) inputStatus();
     status(why);
     if (flush) yoga_bootlog_critical();
@@ -156,7 +199,8 @@ static bool measure(bool log) {
     const uint64_t elapsed=now-start;
     const bool expired=elapsed>=Thermal::windowUs || now>=until;
     const bool ok=t.safe() && !expired;
-    if (log || !ok) {
+    // Never block a desktop thermal stop on console output or a disk flush.
+    if (log || (!ok && (shortCheck || !load(monitoring)))) {
         for (unsigned i=0; i<banks; ++i)
             printf("Thena TSENS%u ver=%x ctrl=%x ready=%u valid=%x max_dC=%u fault=%u format_or_range=%u trdy=%u enabled=%x missing=%x scans=%u\n",
                 i,t.version[i],t.ctrl[i],(t.ready>>i)&1,t.valid[i],t.maxDC[i],(t.fault>>i)&1,(t.rejected>>i)&1,
@@ -278,15 +322,16 @@ static void poll(Send send) {
     for (unsigned i=0; i<Ports; ++i) {
         if (!(mask&(1u<<i))) continue;
         const Port p=Port(i);
+        const Send deliver=send && (load(published)&(1u<<i)) ? send : nullptr;
         bool active=false;
         if (!bus.low(p,active)) break;
         InputStats &s=inputStats[i];
-        if (shortCheck) ++s.polls;
+        inc(s.polls);
         if (!active) { empty[i]=0; continue; }
-        if (shortCheck) ++s.low;
+        inc(s.low);
         uint8_t buf[inputMax]={};
         if (!bus.transfer(p,nullptr,0,buf,ep[i].size)) break;
-        if (shortCheck) ++s.reads;
+        inc(s.reads);
         Output out={};
         auto frame=decode[i].convert(p,buf,ep[i].size,out);
         if (shortCheck) {
@@ -295,31 +340,43 @@ static void poll(Send send) {
             else if (frame==NoEvent) {
                 if (get16(buf)==0xffff) ++s.idle;
                 else ++s.other;
-            } else if (activity(p,out) && ++s.active==1) {
-                printf("Thena INPUT %s ACTIVITY\n",i==Keys ? "KEYBOARD" : "TOUCHPAD");
             }
         }
         if (frame==Invalid || frame==ResetDone) {
             inc(drops);
-            silence(i,send);
+            silence(i,deliver);
             if (++failures[i]>=3 || frame==ResetDone) mask &= ~(1u<<i);
         } else if (frame==NoEvent) {
-            if (++empty[i]>=32) { silence(i,send); mask &= ~(1u<<i); }
+            if (++empty[i]>=32) { silence(i,deliver); mask &= ~(1u<<i); }
         } else {
             empty[i]=0;
             inc(reported[i]);
-            if (send && !send(i,out.bytes,out.count)) {
+            const bool engaged=activity(p,out);
+            if (engaged) {
+                inc(s.active);
+                if (shortCheck && load(s.active)==1)
+                    printf("Thena INPUT %s ACTIVITY\n",i==Keys ? "KEYBOARD" : "TOUCHPAD");
+            }
+            // "after" measures non-neutral reports submitted after the first
+            // successful GOP copy. It cannot establish cursor movement.
+            const bool visible=engaged && __atomic_load_n(&firstCopyUs,__ATOMIC_ACQUIRE);
+            if (deliver && !deliver(i,out.bytes,out.count)) {
+                inc(refused[i]);
                 inc(drops);
-                silence(i,send);
+                silence(i,deliver);
                 if (++failures[i]>=3) mask &= ~(1u<<i);
             } else {
                 failures[i]=0;
-                if (send) inc(delivered[i]);
+                if (deliver) {
+                    inc(delivered[i]);
+                    if (engaged) inc(acceptedActive[i]);
+                    if (visible) inc(afterCopy[i]);
+                }
             }
         }
     }
     if (bus.broken) {
-        for (unsigned i=0; i<Ports; ++i) if (mask&(1u<<i)) silence(i,send);
+        for (unsigned i=0; i<Ports; ++i) if (mask&(1u<<i)) silence(i,(load(published)&(1u<<i)) ? send : nullptr);
         mask=0;
     }
     set(usable,mask);
@@ -363,24 +420,47 @@ static void begin() {
     guard();
     thread_t thread=nullptr;
     if (kernel_thread_start(monitor,nullptr,&thread)!=KERN_SUCCESS) off("no-monitor");
+    set(monitoring,1);
     thread_deallocate(thread);
 }
 } // namespace Thena
 
 extern "C" void dell_bench_verify(void);
 extern "C" void dell_bench_verify(void) {
-    if (Thena::shortCheck || !Thena::load(Thena::usable)) Thena::off("log-unavailable",false);
+    if (Thena::shortCheck || !Thena::load(Thena::usable) || !Thena::load(Thena::monitoring))
+        Thena::off("log-unavailable",false);
+    Thena::signalReady(1);
+}
+extern "C" void dell_hid_start(void);
+extern "C" void dell_hid_start(void) { Thena::signalReady(2); }
+extern "C" void dell_hid_checkpoint(Thena::HidStage);
+extern "C" void dell_hid_checkpoint(Thena::HidStage stage) {
+    Thena::set(Thena::bridgeStage,unsigned(stage));
+}
+extern "C" void dell_gop_copy(void);
+extern "C" void dell_gop_copy(void) {
+    if (Thena::shortCheck) return;
+    uint64_t expected=0;
+    __atomic_compare_exchange_n(&Thena::firstCopyUs,&expected,xhci_now_us(),false,
+                                __ATOMIC_RELEASE,__ATOMIC_RELAXED);
 }
 extern "C" unsigned dell_input_mask(void);
 extern "C" unsigned dell_input_mask(void) { return Thena::shortCheck ? 0u : Thena::load(Thena::usable); }
 extern "C" void dell_input_pump(unsigned mask,Thena::Send send);
 extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
     if (Thena::shortCheck || !send) return;
-    Thena::set(Thena::usable,mask & dell_input_mask());
-    Thena::set(Thena::published,Thena::load(Thena::usable));
-    while (dell_input_mask()) { Thena::poll(send); IOSleep(8); }
+    mask &= dell_input_mask();
+    if (mask) {
+        __atomic_store_n(&Thena::publishedUs,xhci_now_us(),__ATOMIC_RELEASE);
+        Thena::set(Thena::published,mask);
+        dell_hid_checkpoint(Thena::Running);
+    }
+    while (dell_input_mask() && !Thena::load(Thena::stopping)) { Thena::poll(send); IOSleep(8); }
+    if (!dell_input_mask()) dell_hid_checkpoint(Thena::LostInput);
 }
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_start(void) { Thena::begin(); }
 extern "C" void dell_bench_status(void);
-extern "C" void dell_bench_status(void) { Thena::status("run"); }
+extern "C" void dell_bench_status(void) {
+    if (!Thena::load(Thena::stopping)) Thena::status("run");
+}

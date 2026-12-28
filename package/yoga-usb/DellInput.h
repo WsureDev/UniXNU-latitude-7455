@@ -6,6 +6,11 @@
 // for this QTEC + ELAN pair, measured via HidP caps, not generic PTP rules.
 namespace Thena {
 enum Port : unsigned { Keys, Pad, Ports };
+// Numeric boot diagnostics for the fixed internal HID driver.
+enum HidStage : unsigned {
+    Waiting, Launch, Family, EventDriver, Resource, MetaClass, Attaching,
+    Running, LostInput, NoWorker
+};
 constexpr unsigned inputMax = 64;
 // Snapshot 401 on this unit. Never derive a buffer size from the bus.
 constexpr unsigned reportBytes(Port p) { return p==Keys ? 96u : 676u; }

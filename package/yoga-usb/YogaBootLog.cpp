@@ -9,6 +9,7 @@ extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_status(void);
 
 extern "C" void yoga_bootlog_putc(char);
+extern "C" void dell_bootlog_row(const char *,unsigned);
 extern "C" unsigned yoga_paced_opens(void);
 static void storeByte(uint64_t index, char value);
 
@@ -234,6 +235,24 @@ static void storeByte(uint64_t index, char value)
     } else {
         __atomic_fetch_add(&earlyDropped, 1, __ATOMIC_RELAXED);
     }
+}
+
+// Reserve the whole diagnostic row in one operation, as for checkpoint().
+// A concurrent console producer cannot splice text between counter fields.
+extern "C" void dell_bootlog_row(const char *line, unsigned n)
+{
+    if (!line || n<3 || n>512 || line[0]!='\n' || line[n-1]!='\n') return;
+    const uint64_t origin=__atomic_load_n(&firstUs,__ATOMIC_ACQUIRE);
+    const uint64_t now=xhci_now_us();
+    uint64_t elapsed=now>=origin ? now-origin : 0;
+    char digits[20]; unsigned used=0;
+    do { digits[used++]=char('0'+elapsed%10); elapsed/=10; } while (elapsed);
+    uint64_t pos=__atomic_fetch_add(&total,uint64_t(n)+used+5,__ATOMIC_RELAXED);
+    storeByte(pos++,'\n');
+    storeByte(pos++,'[');
+    while (used) storeByte(pos++,digits[--used]);
+    storeByte(pos++,'u'); storeByte(pos++,'s'); storeByte(pos++,']'); storeByte(pos++,' ');
+    for (unsigned i=1; i<n; ++i) storeByte(pos++,line[i]);
 }
 
 // Use the same counter throughout boot, independent of CPU speed. Keep the

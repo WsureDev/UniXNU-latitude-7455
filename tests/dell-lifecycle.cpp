@@ -11,7 +11,18 @@ static uint64_t clockUs;
 static bool mappedInput, armed;
 static void yoga_bootlog_putc(char c) { trace.push_back(c); }
 static uint64_t xhci_now_us() { return clockUs; }
-static void IOSleep(unsigned ms) { clockUs+=1000u*ms; if (scenario==29) clockUs+=4000; }
+struct PausePump {};
+static unsigned starts, cycles, submitted[Ports];
+static void dell_bootlog_row(const char *line,unsigned n) {
+    assert(n>2 && n<=512 && line[0]=='\n' && line[n-1]=='\n');
+    trace.append(line,n);
+}
+static void dell_hid_launch() { assert(armed && ++starts==1); }
+static void IOSleep(unsigned ms) {
+    clockUs+=1000u*ms;
+    if (scenario==29) clockUs+=4000;
+    if (ms==8 && scenario>=49 && ++cycles>=(scenario==59 ? 571u : 5u)) throw PausePump{};
+}
 static void yoga_bootlog_critical() { ++syncs; }
 using thread_t=void *;
 using wait_result_t=int;
@@ -72,7 +83,7 @@ struct FakeHardware {
                 if (loops==2 && base==tmBase(1) && off==0xa8) clockUs+=4000;
             }
             if (scenario>=33) state=23;
-            if (scenario==47 && clockUs>=60000) state=7;
+            if ((scenario==47 && clockUs>=60000) || (scenario==55 && clockUs>=30000000)) state=7;
             Sensors fake{state};return fake.read(base,off,v);
         }
         assert(base!=0xb94000);
@@ -84,7 +95,8 @@ struct FakeHardware {
                 unsigned events=1;
                 if (scenario==33 || (scenario==34 && p==1) || (scenario==35 && p==0)) events=0;
                 if (scenario==43 && p==1) events=2;
-                if (scenario==44 || scenario==45) events=50;
+                if (scenario==44 || scenario==45 || scenario==58) events=50;
+                if (scenario==59) events=p==0 ? 52:39;
                 v=reads[p]>=events ? 1u:0u;
                 return true;
             }
@@ -118,13 +130,13 @@ struct FakeHardware {
                 unsigned p=mask==1 ? 0:1;
                 ++reads[p];
                 assert(q.layouts[p]==1 && q.ons[p]==(p==0 ? 3u:1u));
-                if (scenario==36) return true; // releases and no motion
+                if (scenario==36 || scenario==56 || (scenario==59 && !p && reads[p]>35)) return true; // releases and no motion
                 if (scenario==37) {
                     if (p==0) { put16(q.data,5);q.data[2]=2; }
                     else { put16(q.data,14);q.data[2]=0x5c; }
                 } else if (scenario==38) put16(q.data,0);
                 else if (scenario==44) put16(q.data,0xffff);
-                else if (scenario==45) put16(q.data,1);
+                else if (scenario==45 || scenario==58) put16(q.data,1);
                 else if (scenario==46) q.problem=9;
                 else if (p==0 && scenario>=33) q.data[3]=2; // Shift
                 else if (p==1 && scenario==43) {
@@ -143,14 +155,79 @@ static bool accept(unsigned port,const uint8_t *b,unsigned n) {
     assert((port==0 && n==8 && b[2]==7) || (port==1 && n==3 && b[1]==3));
     return true;
 }
+static bool submitUI(unsigned port,const uint8_t *b,unsigned n) {
+    assert(port<2 && n==(port==0 ? 8u:3u) && b);
+    ++submitted[port];
+    if (scenario==54 && !port && submitted[port]==1) return false;
+    return true;
+}
+static void exerciseDesktop() {
+    assert(!shortCheck && armed && starts==0);
+    if (scenario!=50) {
+        dell_hid_start(); dell_hid_start();
+        assert(!starts && load(joined)==2);
+    }
+    dell_bench_verify();
+    if (scenario==50) {
+        assert(load(joined)==1 && !starts);
+        dell_hid_start();
+    }
+    dell_bench_verify();dell_hid_start();
+    assert(load(joined)==3 && starts==1);
+    dell_hid_checkpoint(scenario==53 ? Resource : Attaching);
+    if (scenario!=51) {
+        clockUs=27000000;
+        dell_gop_copy();
+        clockUs=30000000;
+        dell_gop_copy(); // an extra signal cannot move the timestamp
+    }
+    const unsigned mask=scenario==52 ? 1u : (scenario==53 ? 0u : 3u);
+    try { dell_input_pump(mask,submitUI); }
+    catch (const PausePump &) {}
+    if (scenario==51) dell_gop_copy(); // previous events cannot be post-copy
+    dell_bench_status();
+    assert(load(published)==mask && starts==1);
+    assert(trace.find("Thena UI elapsed_ms=")!=string::npos);
+    assert(trace.find(" join=3 step=")!=string::npos);
+    assert(trace.find(" gop=1 copy_ms=27000 ")!=string::npos || scenario==51);
+    if (scenario==53) assert(trace.find("step=4 gop=1 copy_ms=27000 hid_ms=0")!=string::npos);
+    if (scenario==59) {
+        assert(inputStats[0].polls==571 && inputStats[1].polls==571);
+        assert(load(reported[0])==52 && load(reported[1])==39 && !drops);
+        assert(load(delivered[0])==52 && load(delivered[1])==39);
+        assert(trace.find("polls=571/571 low=52/39 reads=52/39 active=35/39 accepted=35/39 after=35/39 refused=0/0")!=string::npos);
+    } else if (scenario==58) {
+        assert(!load(usable) && load(bridgeStage)==LostInput && drops==6);
+    } else {
+        for (unsigned p=0;p<Ports;++p) {
+            const unsigned active=scenario==56 ? 0u:1u;
+            const unsigned refusedHere=unsigned(scenario==54 && !p);
+            const unsigned accepted=(mask>>p)&1;
+            assert(inputStats[p].active==active && refused[p]==refusedHere);
+            assert(load(delivered[p])==accepted-refusedHere);
+            assert(load(acceptedActive[p])==active*accepted-refusedHere);
+            assert(load(afterCopy[p])==(scenario==51 ? 0u : load(acceptedActive[p])));
+            assert(submitted[p]==accepted+refusedHere); // release on submission error
+        }
+    }
+    if (scenario==55) assert(clockUs>=30000000);
+    monitor(nullptr,0);
+    assert(false);
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);scenario=unsigned(std::stoi(argv[1]));
     try {
         if (scenario==13) dell_bench_verify();
+        if (scenario==57) { dell_hid_start(); dell_bench_verify(); }
         dell_bench_start();
         assert(!shortCheck && armed);
+        if (scenario>=49) exerciseDesktop();
         dell_bench_verify();
         assert(dell_input_mask()==(scenario==12 ? 1u:3u));
+        assert(!starts);
+        dell_hid_start();assert(starts==1);
+        set(published,load(usable));
         poll(accept);
         assert(load(delivered[0])==1 && load(delivered[1])==unsigned(scenario!=12));
         monitor(nullptr,0);
@@ -167,7 +244,10 @@ int main(int argc,char **argv) {
             case 6:case 7:case 8:phase="no-input";break;
             case 9:phase=shortCheck?"complete":"no-monitor";break;
             case 10:case 19:case 31:phase="sensor-loss";break;
-            case 13:phase="log-unavailable";break;
+            case 13:case 57:phase="log-unavailable";break;
+            case 49:case 50:case 51:case 52:case 53:case 54:case 56:
+            case 58:case 59:phase="deadline";break;
+            case 55:phase="hot";break;
             case 33:case 34:case 35:case 36:case 37:case 43:case 48:phase="complete";break;
             case 38:case 44:case 45:case 46:phase="stopped";break;
             case 39:case 40:case 41:case 42:phase="no-input";break;
@@ -197,7 +277,11 @@ int main(int argc,char **argv) {
             assert(syncs>=3 && clockUs>=uint64_t(runSeconds)*1000000);
             assert(load(reported[0])==1 && load(reported[1])==unsigned(scenario!=12));
         }
-        if (scenario>=33) {
+        assert(load(stopping));
+        const auto last=trace.size();dell_bench_status();assert(trace.size()==last);
+        if (scenario==57) assert(!starts && !mappedInput);
+        if (scenario==55) assert(armed && clockUs<31000000 && syncs==3);
+        if (scenario>=33 && scenario<=48) {
             auto &q=busIO.q;
             auto &k=inputStats[0], &p=inputStats[1];
             assert(shortCheck && !q.clock && bus.added==0 && bus.rxDepth==32);
