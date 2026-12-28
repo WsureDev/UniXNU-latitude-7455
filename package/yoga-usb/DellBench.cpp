@@ -518,6 +518,20 @@ extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
     while (dell_input_mask() && !Thena::load(Thena::stopping)) { Thena::poll(send); IOSleep(8); }
     if (!dell_input_mask()) dell_hid_checkpoint(Thena::LostInput);
 }
+// Only the ordinary root READ(10) data phase consumes this hint. Never let
+// a reader touch the sensors, change a deadline, or wait for the monitor.
+// Hold a hotter setting across the next sample to avoid rapid oscillation.
+extern "C" unsigned dell_root_interval_us(void);
+extern "C" unsigned dell_root_interval_us(void) {
+    using namespace Thena;
+    if (shortCheck || !load(monitoring) || load(stopping)) return 0;
+    const unsigned a=load(latest), b=load(recent2);
+    const unsigned dc=a>b ? a:b;
+    if (dc>=630) return 1000;
+    if (dc>=610) return 500;
+    if (dc>=580) return 250;
+    return 125;
+}
 // Keep the original two-second worker outside the two intervals in which
 // desktop runs ended. Never collect extra samples on the monitor thread.
 extern "C" bool dell_snapshot_burst(void);

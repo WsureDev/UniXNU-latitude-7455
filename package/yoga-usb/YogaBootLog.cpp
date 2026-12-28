@@ -10,6 +10,7 @@ extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_status(void);
 extern "C" bool dell_snapshot_burst(void);
 extern "C" void dell_display_status(void);
+extern "C" void dell_root_status(unsigned saved);
 extern "C" int dell_video_quiet(void);
 extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
 
@@ -201,9 +202,11 @@ void checkpoint(uint64_t tick, unsigned failures, uint64_t elapsed)
     for (unsigned i = 0; i < used; ++i) storeByte(pos + i, line[i]);
 }
 
-// Extra observations use a try-lock. Never queue behind root traffic,
-// never touch the emergency path, and leave the normal worker tick intact.
-// Skip the rest of this tick if a write is already slow or contended.
+// Only this dedicated worker may join the same queue as a normal snapshot.
+// A failed try-lock at 0.5 s previously cancelled the 1.0 and 1.5 s samples
+// under continuous root traffic. Stop on a real error or a slow transaction.
+// The monitor, panic and exit paths do not call this function.
+unsigned extraSaved;
 void sleepToNextTick()
 {
     if (!dell_snapshot_burst()) { IOSleep(2000); return; }
@@ -211,9 +214,12 @@ void sleepToNextTick()
         IOSleep(500);
         if (!dell_snapshot_burst()) { IOSleep(500*(4-part)); return; }
         dell_display_status();
+        dell_root_status(extraSaved);
         dell_bench_status();
         const uint64_t before=xhci_now_us();
-        if (!save(false) || xhci_now_us()-before>=50000) {
+        const bool wrote=save(false, nullptr, true);
+        if (wrote) ++extraSaved;
+        if (!wrote || xhci_now_us()-before>=50000) {
             IOSleep(500*(4-part));
             return;
         }
@@ -230,6 +236,7 @@ void worker(void *, wait_result_t)
         if (tick <= 112 || tick % 4 == 0) {
             writerStage(tick, 1);
             dell_display_status();
+            dell_root_status(extraSaved);
             dell_bench_status();
             if (tick >= 60) checkpoint(tick, failures, elapsed);
             const uint64_t start = xhci_now_us();

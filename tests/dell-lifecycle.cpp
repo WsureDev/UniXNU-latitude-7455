@@ -244,10 +244,20 @@ int main(int argc,char **argv) {
     try {
         if (scenario==13) dell_bench_verify();
         if (scenario==57) { dell_hid_start(); dell_bench_verify(); }
+        assert(dell_root_interval_us()==0);
         dell_bench_start();
         assert(!shortCheck && armed);
         if (scenario>=60) {
             assert(!dell_snapshot_burst());
+            const unsigned oldLatest=load(latest), prior=load(recent2);
+            for (unsigned dc : {470u,579u,580u,609u,610u,629u,630u,649u}) {
+                const unsigned expected=dc<580 ? 125u : dc<610 ? 250u : dc<630 ? 500u : 1000u;
+                set(latest,dc);set(recent2,0);
+                assert(dell_root_interval_us()==expected);
+                set(latest,470);set(recent2,dc);
+                assert(dell_root_interval_us()==expected);
+            }
+            set(latest,oldLatest);set(recent2,prior);
             for(unsigned ms : {27999u,28000u,34617u,45999u,46000u,53999u,54000u,73999u,74000u}) {
                 clockUs=uint64_t(ms)*1000;
                 assert(dell_snapshot_burst()==((ms>=28000 && ms<46000)||(ms>=54000 && ms<74000)));
@@ -278,6 +288,7 @@ int main(int argc,char **argv) {
         monitor(nullptr,0);
         assert(false);
     } catch (const PowerOff &) {
+        assert(dell_root_interval_us()==0);
         const char *phase="";
         switch (scenario) {
             case 0:case 4:case 12:case 15:case 18:case 24:case 25:phase=shortCheck?"complete":"deadline";break;

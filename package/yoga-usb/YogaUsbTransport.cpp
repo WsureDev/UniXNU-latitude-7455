@@ -10,6 +10,9 @@
 #include <pexpert/pexpert.h>
 
 extern "C" void yoga_bootlog_start(void);
+extern "C" unsigned dell_root_interval_us(void);
+extern "C" void dell_bootlog_row(const char *,unsigned);
+extern "C" void dell_root_status(unsigned saved);
 extern "C" void yoga_display_report(void) __attribute__((weak));
 extern "C" void yoga_gpu_power_report(void);
 extern "C" void yoga_gpu_cx_probe(void);
@@ -245,8 +248,8 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
         return kIOReturnBusy;
     }
     auto fetch = [](uint64_t at, uint32_t n) {
-        return yoga_usb_msc_read(&storage, static_cast<uint32_t>(at * kSectorsPerBlock),
-                                 n * kSectorsPerBlock) == 0;
+        return yoga_usb_msc_root_read(&storage, static_cast<uint32_t>(at * kSectorsPerBlock),
+                                      n * kSectorsPerBlock, dell_root_interval_us()) == 0;
     };
     const uint32_t done = readCache.read(lba, blocks, endSector / kSectorsPerBlock,
                                          static_cast<uint8_t *>(buffer), storage.buffer, fetch);
@@ -259,6 +262,19 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
     releaseBus();
     IOLockUnlock(ioLock);
     return result;
+}
+
+// Count requested pauses, not time asleep or measured power savings.
+extern "C" void dell_root_status(unsigned saved)
+{
+    unsigned long long count[4];
+    for (unsigned i = 0; i < 4; ++i)
+        count[i] = __atomic_load_n(&storage.root_intervals[i], __ATOMIC_RELAXED);
+    char text[176];
+    const int n = snprintf(text, sizeof text,
+        "\nThena pace us125=%llu us250=%llu us500=%llu us1000=%llu extra=%u\n",
+        count[0], count[1], count[2], count[3], saved);
+    if (n > 0 && n < int(sizeof text)) dell_bootlog_row(text, unsigned(n));
 }
 
 bool yogaUsbLogOpen(uint64_t lba, uint32_t blocks, const uint8_t identity[16])

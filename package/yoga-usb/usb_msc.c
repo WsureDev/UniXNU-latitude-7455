@@ -21,26 +21,40 @@ static void put_le32(uint8_t *p, uint32_t n)
 }
 
 /* xhci_send may add a zero-length packet. BOT uses the exact transfer length. */
-static int bulk(struct yoga_usb_msc *m, uint32_t endpoint, uint8_t *data, uint32_t bytes)
+static int bulk(struct yoga_usb_msc *m, uint32_t endpoint, uint8_t *data, uint32_t bytes, unsigned interval_us)
 {
     struct xhci *x = &m->controller;
     struct xhci_device *d = &m->device;
     if (xhci_post(x, d, endpoint, data, bytes) != 1) return -1;
     const uint64_t start = xhci_now_us();
     const uint64_t deadline = start + 2000000;
+    uint32_t backoffs = 0;
+    int result = 0;
     do {
-        const int result = xhci_reap(x, d, endpoint, bytes);
-        if (result) return result;
+        result = xhci_reap(x, d, endpoint, bytes);
+        if (result) break;
         // Most CBW/CSW completions are short. Back off on long device stalls.
         const uint64_t elapsed = xhci_now_us() - start;
         // Keep short completions off the scheduler timer path.
-        if (elapsed < 80) __asm__ volatile("yield");
+        // The root image shares a polled bridge with the log writer.
+        // Reap first, then back off only for a pending root DATA IN.
+        // Preserve DMA ownership until completion and the original BOT deadline.
+        if (interval_us && elapsed >= 8) {
+            if (elapsed >= 2000000) break;
+            const uint64_t left = 2000000 - elapsed;
+            xhci_delay_us(left < interval_us ? left : interval_us);
+            ++backoffs;
+        } else if (elapsed < 80) __asm__ volatile("yield");
         else xhci_delay_us(elapsed < 2500 ? 8 : 50);
     } while (xhci_now_us() < deadline);
-    return -1;
+    if (backoffs) {
+        const unsigned slot = interval_us == 125 ? 0 : interval_us == 250 ? 1 : interval_us == 500 ? 2 : 3;
+        __atomic_fetch_add(&m->root_intervals[slot], backoffs, __ATOMIC_RELAXED);
+    }
+    return result ? result : -1;
 }
 
-static int command(struct yoga_usb_msc *m, const uint8_t *cdb, uint8_t length, uint32_t bytes, int input)
+static int command(struct yoga_usb_msc *m, const uint8_t *cdb, uint8_t length, uint32_t bytes, int input, unsigned interval_us)
 {
     memset(m->command, 0, 31);
     put_le32(m->command, 0x43425355u);
@@ -53,11 +67,11 @@ static int command(struct yoga_usb_msc *m, const uint8_t *cdb, uint8_t length, u
     for (unsigned i = 0; i < length; ++i) cdb_bytes[i] = cdb[i];
 
     const uint64_t start = xhci_now_us();
-    if (bulk(m, m->out_endpoint, m->command, 31) != 31) return -1;
+    if (bulk(m, m->out_endpoint, m->command, 31, 0) != 31) return -1;
     const uint64_t sent = xhci_now_us();
-    int payload = bytes ? bulk(m, input ? m->in_endpoint : m->out_endpoint, m->buffer, bytes) : 0;
+    int payload = bytes ? bulk(m, input ? m->in_endpoint : m->out_endpoint, m->buffer, bytes, interval_us) : 0;
     const uint64_t moved = xhci_now_us();
-    if (payload < 0 || bulk(m, m->in_endpoint, m->status, 13) != 13 ||
+    if (payload < 0 || bulk(m, m->in_endpoint, m->status, 13, 0) != 13 ||
         le32(m->status) != 0x53425355u || le32(m->status + 4) != m->tag) return -1;
     if (cdb[0] == 0x28) {
         __atomic_fetch_add(&m->read_commands, sent - start, __ATOMIC_RELAXED);
@@ -143,11 +157,11 @@ int yoga_usb_msc_start(struct yoga_usb_msc *m, uintptr_t mmio, uint8_t *dma,
     const uint8_t sense[6] = {3, 0, 0, 0, 18, 0};
     /* Allow the USB NVMe bridge to become ready on BOT LUN 0. */
     for (unsigned i = 0; i < 20u; ++i) {
-        const int result = command(m, ready, sizeof(ready), 0, 0);
+        const int result = command(m, ready, sizeof(ready), 0, 0, 0);
         if (result == 0) {
             const uint8_t capacity[10] = {0x25};
             m->step = 5;
-            const int rc = command(m, capacity, sizeof(capacity), 8, 1);
+            const int rc = command(m, capacity, sizeof(capacity), 8, 1, 0);
             if (rc < 0) goto fail;
             if (rc == 0) {
                 if (be32(m->buffer + 4) != YOGA_USB_SECTOR_BYTES || be32(m->buffer) == UINT32_MAX)
@@ -158,7 +172,7 @@ int yoga_usb_msc_start(struct yoga_usb_msc *m, uintptr_t mmio, uint8_t *dma,
             }
         }
         if (result < 0) break;
-        if (!command(m, sense, sizeof(sense), 18, 1)) {
+        if (!command(m, sense, sizeof(sense), 18, 1, 0)) {
             m->sense_key = m->buffer[2] & 15;
             m->asc = m->buffer[12];
             m->ascq = m->buffer[13];
@@ -171,28 +185,35 @@ fail:
     return -1;
 }
 
-static int transfer(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors, int input)
+static int transfer(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors, int input, unsigned interval_us)
 {
     if (!sectors || sectors > YOGA_USB_READ_BYTES / YOGA_USB_SECTOR_BYTES ||
         lba >= m->sectors || sectors > m->sectors - lba) return -1;
     const uint8_t cdb[10] = {(uint8_t)(input ? 0x28 : 0x2a), 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16),
                               (uint8_t)(lba >> 8), (uint8_t)lba, 0,
                               (uint8_t)(sectors >> 8), (uint8_t)sectors, 0};
-    return command(m, cdb, sizeof(cdb), sectors * YOGA_USB_SECTOR_BYTES, input) ? -1 : 0;
+    return command(m, cdb, sizeof(cdb), sectors * YOGA_USB_SECTOR_BYTES, input, interval_us) ? -1 : 0;
 }
 
 int yoga_usb_msc_read(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors)
 {
-    return transfer(m, lba, sectors, 1);
+    return transfer(m, lba, sectors, 1, 0);
+}
+
+int yoga_usb_msc_root_read(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors, unsigned interval_us)
+{
+    if (interval_us != 0 && interval_us != 125 && interval_us != 250 &&
+        interval_us != 500 && interval_us != 1000) return -1;
+    return transfer(m, lba, sectors, 1, interval_us);
 }
 
 int yoga_usb_msc_write(struct yoga_usb_msc *m, uint32_t lba, uint32_t sectors)
 {
-    return transfer(m, lba, sectors, 0);
+    return transfer(m, lba, sectors, 0, 0);
 }
 
 int yoga_usb_msc_sync(struct yoga_usb_msc *m)
 {
     const uint8_t cdb[10] = {0x35};
-    return command(m, cdb, sizeof(cdb), 0, 0);
+    return command(m, cdb, sizeof(cdb), 0, 0, 0);
 }

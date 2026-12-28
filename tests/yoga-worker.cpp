@@ -39,6 +39,13 @@ int yoga_usb_msc_read(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
     memcpy(dma, media + lba * 512, sectors * 512);
     return 0;
 }
+extern "C" unsigned dell_root_interval_us(void) { return 250; }
+static unsigned rootFetches;
+int yoga_usb_msc_root_read(yoga_usb_msc *msc, uint32_t lba, uint32_t sectors, unsigned interval) {
+    assert(busy && interval==250);
+    ++rootFetches;
+    return yoga_usb_msc_read(msc, lba, sectors);
+}
 int yoga_usb_msc_write(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
     assert(busy && lba >= 8 && sectors <= 128 && lba + sectors <= sizeof(media) / 512);
     if (fail) return 1;
@@ -139,17 +146,31 @@ int main(int argc, char **argv) {
     fail = false;
     ++snap.total;
     assert(validSnapshot(1, snap) && !history[1].first);
-    // Sub-ticks never enqueue behind the root. A busy or failing bus
-    // leaves the normal wakeup in place without a retry loop.
+    // Root-only pacing. Log reads, writes and panic records above never go
+    // through the new entry point, even with a permanently denied try-lock.
+    assert(!rootFetches);
+    storageReady=true;
+    firstSector=8;
+    endSector=sizeof(media)/512;
+    uint8_t destination[4096];
+    assert(yogaUsbRead4k(0,0,1,destination)==kIOReturnBadArgument && !rootFetches);
+    assert(yogaUsbRead4k(0,1,1,destination)==kIOReturnSuccess && rootFetches==1 && !busy);
+    assert(!memcmp(destination,media+4096,sizeof destination));
+    fail=true;
+    assert(yogaUsbRead4k(0,1024,1,destination)==kIOReturnIOError && rootFetches==2 && !busy);
+    fail=false;
+    // The dedicated worker can queue even when try-lock is continuously
+    // denied. An actual I/O failure stops the burst without a retry loop.
     burst=true;
     const unsigned normal=queued;
     sleepToNextTick();
-    assert(sleptMs==2000 && extra==3 && queued==normal && nextSequence==151);
+    assert(sleptMs==2000 && extra==3 && queued==normal+3 && nextSequence==151 && extraSaved==3);
     deny=true;
     sleepToNextTick();
-    assert(sleptMs==4000 && extra==4 && queued==normal && nextSequence==151);
+    assert(sleptMs==4000 && extra==6 && queued==normal+6 && nextSequence==154 && extraSaved==6);
     deny=false;fail=true;
     sleepToNextTick();
-    assert(sleptMs==6000 && extra==5 && queued==normal && nextSequence==151 && !busy);
+    assert(sleptMs==6000 && extra==7 && queued==normal+7 && nextSequence==154 && !busy && extraSaved==6);
+    assert(rootFetches==2);
     burst=fail=false;
 }
