@@ -238,6 +238,7 @@ procedure = [
     "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py and package kernel.macho.gpuaddon with the corresponding owner trust cache."
 ]
 findings = [
+    "In b61b22c snapshot 622 the GPU self-test returned st=0x0, phase 11. WindowServer opened IOSurfaceRoot type 0. AGXAccelerator type 5 returned e00002c7 and type 16711 subsequently returned 0. No first copy or fence wait was recorded. 595ebf7 only changes the normal root read and status reporting paths in the shared transport. The GPU probe, ZAP reads and fence behavior are unchanged.",
     "Owner snapshot 384 records one WindowServer exec and no abort. The last framebuffer sample precedes visible Hello. No scanout pixel format is established by that sample.",
     "Owner snapshot 141 on 2026-12-28 shows Adreno selftest st=0x0, five addon files installed and WindowServer opening AGXAccelerator type 16711 successfully. Fourteen WindowServer processes aborted with signal 6. The precise userspace assertion is unknown.",
     "On the Yoga Slim 7x, ccmd16 recorded the same abort loop and a workaround for Metal format 550 in 9a5a6e7. Try the import aliases and b3a8 CPU conversion on the Dell without changing GPU interrupt routing, PM4 fast paths or USB.",
@@ -255,6 +256,7 @@ next_action = [
     "Do not infer hardware acceleration from the setup screen. Collect later swap telemetry after cooling and input validation."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "b61b22c6e7385c3d3c7eb4e1a033fd8b6bd42957", command = "Owner USB boot snapshot 622, CRC-verified on 2026-12-28", result = "GPU self-test and a Metal client open succeeded before the last record. This does not verify completed frame presentation or explain power loss." },
     { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "WindowServer opened type 16711 and the owner saw Hello. No claim about GPU rendering or sustained stability." },
     { kind = "device", reference = "README.md", revision = "8d4681444d3a747748948e73a568fe1494d09a03", command = "Owner 2026-12-28 USB-C snapshot 141", result = "WindowServer PIDs 105 through 608, 14 exits status 0x6 reason 2:6, no successful display swap." },
     { kind = "source", reference = "https://github.com/ccmd16/UniXNU-yoga-slim7x/blob/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5/porting.toml#L155", result = "The Yoga reference reports format 550 and 1039 b3a8 swaps with no abort on 9a5a6e7. This is separate hardware." }
