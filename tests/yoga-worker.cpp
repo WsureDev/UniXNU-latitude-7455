@@ -28,7 +28,12 @@ bool PE_parse_boot_arg_str(const char *, char *, unsigned) { return false; }
 int kernel_thread_start(void (*)(void *, int), void *, void **) { return 1; }
 void thread_deallocate(void *) { abort(); }
 int yoga_usb_msc_start(yoga_usb_msc *, uintptr_t, uint8_t *, uint64_t, uint64_t) { return 1; }
-int yoga_usb_msc_read(yoga_usb_msc *, uint32_t, uint32_t) { abort(); }
+int yoga_usb_msc_read(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
+    assert(lba >= 8 && sectors <= 128 && lba + sectors <= sizeof(media) / 512);
+    if (fail) return 1;
+    memcpy(dma, media + lba * 512, sectors * 512);
+    return 0;
+}
 int yoga_usb_msc_write(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
     assert(busy && lba >= 8 && sectors <= 128 && lba + sectors <= sizeof(media) / 512);
     if (fail) return 1;
@@ -86,8 +91,11 @@ int main(int argc, char **argv) {
     assert(displayReports == 34 && powerReports == 11 && pulses == 1);
     assert(queued == 145 && tries == 0 && syncs == 290);
     assert(!yogaUsbLogLock(false) && tries == 1);
+    quietVideo = true;
+    assert(dell_video_quiet());
     assert(claimBus() && !yoga_bootlog_panic());
     assert(busy && pauses == 100 && tries == 1);
+    assert(!dell_video_quiet());
     unlockAt = pauses + 3;
     fail = true;
     assert(!yoga_bootlog_panic() && !busy && pauses == unlockAt);
@@ -98,4 +106,27 @@ int main(int argc, char **argv) {
     FILE *out = fopen(argv[1], "wb");
     assert(out && fwrite(media, 1, sizeof(media), out) == sizeof(media));
     assert(fclose(out) == 0);
+
+    // Exercise the on-media summary via the writer and actual CRC reader.
+    // The public fixture above keeps its original two valid generations.
+    assert(nextSequence == 147);
+    panicSaved = deny = false;
+    firstSequence = nextSequence;
+    quietVideo = true;
+    dell_boot_trail(65000, 646, 0, 39, 60343, 0);
+    assert(save(false) && dell_video_quiet());
+    Snapshot snap = {};
+    memcpy(&snap, media + 4096, sizeof(snap));
+    assert(snap.sequence == 147 && validSnapshot(1, snap));
+    assert(!history[0].first && history[1].first == 147 && history[1].pad == 39);
+    assert(history[1].peak == 646 && history[1].copy == 60343 && !history[1].stop);
+    history[1] = {};
+    snap.crc ^= 1;
+    assert(!validSnapshot(1, snap) && !history[1].first);
+    snap.crc ^= 1;
+    fail = true;
+    assert(!validSnapshot(1, snap) && !history[1].first);
+    fail = false;
+    ++snap.total;
+    assert(validSnapshot(1, snap) && !history[1].first);
 }
