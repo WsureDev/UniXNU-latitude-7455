@@ -6,7 +6,7 @@
 #include <string>
 using std::string;
 static string trace;
-static unsigned scenario, syncs, acks, frames;
+static unsigned scenario, syncs, acks, frames, seenWords;
 static uint64_t clockUs;
 static bool mappedInput, armed;
 static void yoga_bootlog_putc(char c) { trace.push_back(c); }
@@ -90,6 +90,24 @@ struct FakeHardware {
             }
             if (scenario>=33) state=23;
             if ((scenario==47 && clockUs>=60000) || (scenario==55 && clockUs>=30000000)) state=7;
+            if (scenario>=60 && clockUs>=34617000 && base==tmBase(1) && off==0xa8) {
+                ++seenWords;
+                const unsigned n=seenWords;
+                if (scenario==60 && n==1) state=18;             // first fast read recovers
+                if (scenario==61 && n<=2) state=18;             // second fast read recovers
+                if (scenario==62 && n<=3) state=18;             // one deferred pass
+                if (scenario==63 && n<=8) state=18;             // final allowed word
+                if (scenario==64) state=18;                     // never VALID
+                if (scenario==65) state=n==1 ? 18:20;           // hot on immediate read
+                if (scenario==66) state=n==1 ? 18:21;           // fault on immediate read
+                if (scenario==67) { v=n==1 ? 390u:((1u<<21)|2000u);return true; }
+                if (scenario==68 && n==2) clockUs+=5000;        // late but VALID
+                if (scenario==68 && n==1) state=18;
+                if (scenario==69 && n<=2) state=18;
+                if (scenario==69 && n==3) state=20;
+                if (scenario==70 && n<=6) state=18;
+                if (scenario==70 && n==7) state=20;
+            }
             Sensors fake{state};return fake.read(base,off,v);
         }
         assert(base!=0xb94000);
@@ -228,6 +246,27 @@ int main(int argc,char **argv) {
         if (scenario==57) { dell_hid_start(); dell_bench_verify(); }
         dell_bench_start();
         assert(!shortCheck && armed);
+        if (scenario>=60) {
+            assert(!dell_snapshot_burst());
+            for(unsigned ms : {27999u,28000u,34617u,45999u,46000u,53999u,54000u,73999u,74000u}) {
+                clockUs=uint64_t(ms)*1000;
+                assert(dell_snapshot_burst()==((ms>=28000 && ms<46000)||(ms>=54000 && ms<74000)));
+            }
+            clockUs=34417000;
+            guard();
+            clockUs=34617000;
+            guard();
+            assert(scenario<=63);
+            const unsigned delay[]={0,0,1000,2000}, fast[]={1,2,2,6};
+            assert(clockUs==34617000+delay[scenario-60] && load(immediateReads)==fast[scenario-60]);
+            assert(load(immediateFixed)==unsigned(scenario!=62) && load(missedAfterQuick)==unsigned(scenario>=62));
+            assert(load(longestGapUs)==200000+delay[scenario-60]);
+            dell_bench_status();
+            assert(trace.find("Thena pulse reads=")!=string::npos);
+            assert(trace.find("latest=471 prior=471")!=string::npos);
+            monitor(nullptr,0);
+            assert(false);
+        }
         if (scenario>=49) exerciseDesktop();
         dell_bench_verify();
         assert(dell_input_mask()==(scenario==12 ? 1u:3u));
@@ -253,7 +292,9 @@ int main(int argc,char **argv) {
             case 13:case 57:phase="log-unavailable";break;
             case 49:case 50:case 51:case 52:case 53:case 54:case 56:
             case 58:case 59:phase="deadline";break;
-            case 55:phase="hot";break;
+            case 55:case 65:case 69:case 70:phase="hot";break;
+            case 60:case 61:case 62:case 63:phase="deadline";break;
+            case 64:case 66:case 67:case 68:phase="sensor-loss";break;
             case 33:case 34:case 35:case 36:case 37:case 43:case 48:phase="complete";break;
             case 38:case 44:case 45:case 46:phase="stopped";break;
             case 39:case 40:case 41:case 42:phase="no-input";break;
@@ -294,6 +335,13 @@ int main(int argc,char **argv) {
         const auto last=trace.size();dell_bench_status();assert(trace.size()==last);
         if (scenario==57) assert(!starts && !mappedInput);
         if (scenario==55) assert(armed && clockUs<31000000 && syncs==3);
+        if (scenario>=60) assert(!dell_snapshot_burst());
+        if (scenario>=64) {
+            const unsigned expected[]={9,2,2,2,2,3,7};
+            assert(seenWords==expected[scenario-64]);
+            assert(armed && syncs==3 && trace.find("Thena deadline")==string::npos);
+            assert(clockUs<=34622000);
+        }
         if (scenario>=33 && scenario<=48) {
             auto &q=busIO.q;
             auto &k=inputStats[0], &p=inputStats[1];

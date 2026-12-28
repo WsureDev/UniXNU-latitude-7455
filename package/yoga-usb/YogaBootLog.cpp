@@ -8,6 +8,7 @@
 #include <pexpert/pexpert.h>
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_status(void);
+extern "C" bool dell_snapshot_burst(void);
 extern "C" void dell_display_status(void);
 extern "C" int dell_video_quiet(void);
 extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
@@ -200,6 +201,26 @@ void checkpoint(uint64_t tick, unsigned failures, uint64_t elapsed)
     for (unsigned i = 0; i < used; ++i) storeByte(pos + i, line[i]);
 }
 
+// Extra observations use a try-lock. Never queue behind root traffic,
+// never touch the emergency path, and leave the normal worker tick intact.
+// Skip the rest of this tick if a write is already slow or contended.
+void sleepToNextTick()
+{
+    if (!dell_snapshot_burst()) { IOSleep(2000); return; }
+    for (unsigned part=1; part<4; ++part) {
+        IOSleep(500);
+        if (!dell_snapshot_burst()) { IOSleep(500*(4-part)); return; }
+        dell_display_status();
+        dell_bench_status();
+        const uint64_t before=xhci_now_us();
+        if (!save(false) || xhci_now_us()-before>=50000) {
+            IOSleep(500*(4-part));
+            return;
+        }
+    }
+    IOSleep(500);
+}
+
 void worker(void *, wait_result_t)
 {
     unsigned failures = 0;
@@ -217,7 +238,7 @@ void worker(void *, wait_result_t)
             elapsed = xhci_now_us() - start;
             writerStage(tick, 0);
         }
-        IOSleep(2000);
+        sleepToNextTick();
     }
 }
 }

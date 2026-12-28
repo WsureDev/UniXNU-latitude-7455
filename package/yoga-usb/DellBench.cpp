@@ -109,6 +109,10 @@ static inline void inc(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);
 static unsigned joined, bridgeStage, monitoring, stopping;
 static unsigned checks, retries, thirdPass, nearLimit, longWindows, longestUs, worstPoint;
 static uint64_t firstCopyUs, publishedUs;
+// One writer (the monitor once armed). Never use telemetry for a safety decision.
+static uint64_t lastCompleteUs;
+static unsigned immediateReads, immediateFixed, missedAfterQuick, longestGapUs;
+static unsigned recent1, recent2;
 static unsigned acceptedActive[Ports], afterCopy[Ports], refused[Ports];
 static void signalReady(unsigned bit) {
     if (shortCheck) return;
@@ -148,6 +152,19 @@ static void bridgeStatus() {
 // Keep urgent shutdown free of disk I/O and extra diagnostic work.
 static void coolingStatus(const char *phase) {
     char text[192];
+    // Load subset counters before their parents. The sampler publishes
+    // its timestamp last. The reader can reject an inconsistent snapshot.
+    const unsigned deferred=load(missedAfterQuick);
+    const unsigned fixed=load(immediateFixed);
+    const unsigned probes=load(immediateReads);
+    const uint64_t stamp=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
+    const uint64_t now=xhci_now_us();
+    const uint64_t age=stamp && now>=stamp ? now-stamp : 0;
+    const int nr=snprintf(text,sizeof text,
+        "\nThena pulse reads=%u fixed=%u pending=%u gap_us=%u age_us=%u latest=%u prior=%u\n",
+        probes,fixed,deferred,load(longestGapUs),unsigned(age>0xffffffffu?0xffffffffu:age),
+        load(recent1),load(recent2));
+    if(nr>0 && nr<int(sizeof text)) dell_bootlog_row(text,unsigned(nr));
     const unsigned point=load(worstPoint);
     const int n=snprintf(text,sizeof text,
         "\nThena guard checks=%u retry=%u third=%u near=%u slow=%u longest_us=%u bank=%u point=%u\n",
@@ -198,6 +215,7 @@ static int32_t psci(uint32_t op,uint32_t arg) {
 
 static bool measure(bool log) {
     Thermal t={};
+    const bool rapid=!shortCheck && load(monitoring);
     const uint64_t start=xhci_now_us();
     uint64_t now=start;
     do {
@@ -207,7 +225,7 @@ static bool measure(bool log) {
             if (now>=until || now-start>=Thermal::windowUs) break;
             t.retry(thermalIO);
         } else {
-            t.sample(thermalIO);
+            t.sample(thermalIO,rapid);
         }
         now=xhci_now_us();
         if (t.high>load(maxDC)) {set(worstPoint,t.peakPoint); set(maxDC,t.high);}
@@ -220,6 +238,17 @@ static bool measure(bool log) {
     const bool expired=elapsed>=Thermal::windowUs || now>=until;
     const bool ok=t.safe() && !expired;
     if (ok && !shortCheck) {
+        if(rapid) {
+            __atomic_fetch_add(&immediateReads,t.quickReads,__ATOMIC_RELAXED);
+            __atomic_fetch_add(&immediateFixed,t.quickFixed,__ATOMIC_RELAXED);
+            if(t.rounds>1)inc(missedAfterQuick);
+            const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
+            if(last && now>=last && now-last>load(longestGapUs))
+                set(longestGapUs,unsigned(now-last>0xffffffffu ? 0xffffffffu:now-last));
+            set(recent2,load(recent1));
+            set(recent1,t.high);
+            __atomic_store_n(&lastCompleteUs,now,__ATOMIC_RELEASE);
+        }
         if(t.rounds>1)inc(retries);
         if(t.rounds>2)inc(thirdPass);
         if(t.high>=630)inc(nearLimit);
@@ -414,6 +443,9 @@ static void poll(Send send) {
 static void begin() {
     until=xhci_now_us()+uint64_t(runSeconds)*1000000;
     const int32_t features=psci(0x8400000a,0x84000008);
+    // The Dell GOP can leave the last few console lines outside the visible
+    // area around the handoff. Put the notice above the HID details as well.
+    if(!shortCheck) printf("Thena: 120s total. Boot continues after text stops. USB log enabled.\n");
     printf("Thena bench preflight=%u cutoff_dC=%u seconds=%u PSCI_OFF_features=%d\n",
         unsigned(shortCheck),limitDC,runSeconds,features);
     status("enter");
@@ -485,6 +517,14 @@ extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
     }
     while (dell_input_mask() && !Thena::load(Thena::stopping)) { Thena::poll(send); IOSleep(8); }
     if (!dell_input_mask()) dell_hid_checkpoint(Thena::LostInput);
+}
+// Keep the original two-second worker outside the two intervals in which
+// desktop runs ended. Never collect extra samples on the monitor thread.
+extern "C" bool dell_snapshot_burst(void);
+extern "C" bool dell_snapshot_burst(void) {
+    if(Thena::shortCheck || !Thena::load(Thena::monitoring) || Thena::load(Thena::stopping)) return false;
+    const unsigned ms=Thena::relativeMillis(xhci_now_us());
+    return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000);
 }
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_start(void) { Thena::begin(); }

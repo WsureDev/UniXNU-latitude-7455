@@ -14,6 +14,8 @@ struct Thermal {
     unsigned version[banks], ctrl[banks], valid[banks], maxDC[banks], trdy, ready;
     static constexpr unsigned maxRounds=3, windowUs=5000;
     unsigned high, fault, rejected, rounds, reads, peakPoint;
+    unsigned quickReads, quickFixed;
+    bool immediate;
     unsigned holes[maxRounds][banks];
     static int decode(uint32_t status) {
         int v = int(status & 0xfff);
@@ -32,8 +34,9 @@ struct Thermal {
 
     // Only within a single timed acquisition. Never borrow a valid bit
     // or a temperature from an earlier guard or a previous boot.
-    template<class Io> void sample(Io &io) {
+    template<class Io> void sample(Io &io, bool rapid=false) {
         *this = {};
+        immediate=rapid;
         readMissing(io);
     }
     template<class Io> void retry(Io &io) {
@@ -62,9 +65,22 @@ private:
                 uint32_t raw = 0;
                 ++reads;
                 if (!io.read(tmBase(i), 0xa0+4*s, raw)) { fault |= bit; break; }
-                // VALID and temperature must be from the same register word.
-                // Even repeated identical words without VALID cannot qualify.
-                if (!(raw & (1u<<21))) continue;
+                // Desktop monitoring only. If the converter is updating, try
+                // the same word up to twice more before a scheduled retry.
+                // Never accept a stable code without VALID. A fault, a valid
+                // high reading or an out-of-range code cannot be retried away.
+                constexpr uint32_t validBit=1u<<21;
+                if (immediate && !(raw & validBit)) {
+                    for (unsigned k=0; k<2; ++k) {
+                        ++reads;
+                        ++quickReads;
+                        if (!io.read(tmBase(i),0xa0+4*s,raw)) { fault |= bit; break; }
+                        if (raw & validBit) { ++quickFixed; break; }
+                    }
+                    if (fault & bit) break;
+                }
+                // VALID and temperature must come from the same word.
+                if (!(raw & validBit)) continue;
                 int dc = decode(raw);
                 if (dc < 50 || dc > 1500) { rejected |= bit; continue; }
                 valid[i] |= 1u<<s;

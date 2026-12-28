@@ -7,7 +7,12 @@ extern "C" unsigned yoga_paced_opens(void) { return 23; }
 // This harness emulates storage only. Sensors and GENI run in dell-thena.cpp.
 extern "C" void dell_bench_verify(void) {}
 extern "C" void dell_bench_start(void) {}
-extern "C" void dell_bench_status(void) {}
+static bool burst;
+static unsigned sleptMs, extra;
+extern "C" bool dell_snapshot_burst(void) {return burst;}
+extern "C" void dell_bench_status(void) {
+    if (burst) {++extra; yoga_bootlog_putc('p');}
+}
 extern "C" void dell_display_status(void) {}
 
 static unsigned displayReports, powerReports, pulses;
@@ -44,6 +49,11 @@ int yoga_usb_msc_sync(yoga_usb_msc *) { ++syncs; return 0; }
 
 struct Finished {};
 void IOSleep(unsigned ms) {
+    if (burst) {
+        assert(!busy && ms>=500 && ms<=2000 && !(ms%500));
+        sleptMs+=ms;
+        return;
+    }
     if (ms != 2000) {
         ++sampled;
         assert(ms == (sampled < 46 ? 4000u : 20000u));
@@ -129,4 +139,17 @@ int main(int argc, char **argv) {
     fail = false;
     ++snap.total;
     assert(validSnapshot(1, snap) && !history[1].first);
+    // Sub-ticks never enqueue behind the root. A busy or failing bus
+    // leaves the normal wakeup in place without a retry loop.
+    burst=true;
+    const unsigned normal=queued;
+    sleepToNextTick();
+    assert(sleptMs==2000 && extra==3 && queued==normal && nextSequence==151);
+    deny=true;
+    sleepToNextTick();
+    assert(sleptMs==4000 && extra==4 && queued==normal && nextSequence==151);
+    deny=false;fail=true;
+    sleepToNextTick();
+    assert(sleptMs==6000 && extra==5 && queued==normal && nextSequence==151 && !busy);
+    burst=fail=false;
 }
