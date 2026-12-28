@@ -131,6 +131,7 @@ static bool checkDellRoot()
     return true;
 }
 
+extern "C" void dell_bench_verify(void);
 bool yogaUsbStart(const char **reason)
 {
     if (storageReady) return true;
@@ -213,6 +214,7 @@ bool yogaUsbStart(const char **reason)
     printf("Dell USB-C: xHCI ready, port=%u, %u sectors, root [%llu, %llu)\n",
            storage.device.port, storage.sectors, (unsigned long long)firstSector, (unsigned long long)endSector);
     yoga_bootlog_start();
+    dell_bench_verify();
     return true;
 }
 

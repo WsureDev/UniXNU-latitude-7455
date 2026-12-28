@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+// Included once, by YogaBootLog.cpp. The early test runs after verifying
+// the JMicron root and log region but before publishing the root media.
+#include "DellSensors.h"
+#include "DellGeni.h"
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOLib.h>
+#include <kern/thread.h>
+
+extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *,uint32_t *,uint64_t *);
+extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *,uint32_t,uint64_t *);
+extern "C" void yoga_bootlog_critical(void);
+extern "C" void yoga_bootlog_putc(char);
+extern "C" uint64_t xhci_now_us(void);
+
+namespace Thena {
+// A separate commit selects the longer bench run. No menu flag can turn
+// the preflight image into a desktop boot.
+constexpr bool shortCheck = true;
+constexpr unsigned runSeconds = shortCheck ? 7 : 120;
+
+struct Mmio {
+    struct Page { uint32_t pa; volatile uint32_t *va; IOMemoryMap *map; };
+    Page pages[16];
+    unsigned used;
+    bool add(uint32_t pa, bool writable=false) {
+        if (used>=16 || (pa&4095)) return false;
+        IODeviceMemory *dev=IODeviceMemory::withRange(pa,4096);
+        const unsigned options=kIOMapAnywhere|kIOMapInhibitCache|(writable ? 0u : unsigned(kIOMapReadOnly));
+        IOMemoryMap *map=dev ? dev->map(options) : nullptr;
+        if (dev) dev->release();
+        if (!map || map->getLength()!=4096 || map->getPhysicalAddress()!=pa || !map->getVirtualAddress()) {
+            if (map) map->release();
+            return false;
+        }
+        pages[used++]={pa,reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()),map};
+        return true;
+    }
+    volatile uint32_t *at(uint32_t base,unsigned off) {
+        if (off>=4096 || (off&3)) return nullptr;
+        for (unsigned i=0; i<used; ++i) if (pages[i].pa==base) return pages[i].va+off/4;
+        return nullptr;
+    }
+    bool read(uint32_t base,unsigned off,uint32_t &v) {
+        uint64_t esr=0;
+        auto *reg=at(base,off);
+        return reg && yoga_safe_mmio_rd32(reg,&v,&esr);
+    }
+    bool write(uint32_t base,unsigned off,uint32_t v) {
+        if (base!=engine && !(base==votes && off==0x20)) return false;
+        uint64_t esr=0;
+        auto *reg=at(base,off);
+        return reg && yoga_safe_mmio_wr32(reg,v,&esr);
+    }
+    void delay(unsigned us) { IODelay(us); }
+    bool sensors() {
+        for (unsigned i=0; i<banks; ++i)
+            if (!add(tmBase(i)) || !add(srotBase(i))) return false;
+        return true;
+    }
+    bool input() {
+        return add(pin(0)) && add(pin(1)) && add(pin(3)) && add(pin(67)) &&
+               add(functional) && add(ahb) && add(votes,true) && add(engine,true);
+    }
+};
+
+static Mmio thermalIO, busIO;
+static Bus<Mmio> bus;
+static Endpoint ep[Ports];
+static Translator decode[Ports];
+static unsigned maxDC, latest, samples, usable, published, reported[Ports], delivered[Ports], drops, health;
+static unsigned empty[Ports], failures[Ports];
+static uint64_t until;
+static inline unsigned load(const unsigned &x) {return __atomic_load_n(&x,__ATOMIC_ACQUIRE);}
+static inline void set(unsigned &x,unsigned n) {__atomic_store_n(&x,n,__ATOMIC_RELEASE);}
+static inline void inc(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);}
+
+// Aggregate statistics only, never raw reports, text, coordinates or modifiers.
+// Use the same independent channel as the boot log writer after console handoff.
+static void status(const char *phase) {
+    char line[224];
+    int n=snprintf(line,sizeof line,
+        "\nThena %s short=%u temp_dC=%u peak_dC=%u samples=%u bus=%u hw=%u hid=%u frames=%u/%u sent=%u/%u drop=%u\n",
+        phase,unsigned(shortCheck),load(latest),load(maxDC),load(samples),load(health),load(usable),
+        load(published),load(reported[0]),load(reported[1]),load(delivered[0]),load(delivered[1]),load(drops));
+    for (int i=0; i<n && i<int(sizeof line)-1; ++i) yoga_bootlog_putc(line[i]);
+}
+
+static int32_t psci(uint32_t op,uint32_t arg) {
+    register uint64_t r0 __asm__("x0")=op;
+    register uint64_t r1 __asm__("x1")=arg;
+    register uint64_t r2 __asm__("x2")=0;
+    register uint64_t r3 __asm__("x3")=0;
+    __asm__ volatile("smc #0" : "+r"(r0),"+r"(r1),"+r"(r2),"+r"(r3) ::
+        "x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","cc","memory");
+    return int32_t(r0);
+}
+
+[[noreturn]] static void off(const char *why, bool flush=true) {
+    status(why);
+    if (flush) yoga_bootlog_critical();
+    // Hamoa uses the same SMC conduit as ArmCpu. Never reset into a boot loop.
+    // If firmware rejects SYSTEM_OFF, block this path and request manual power-off.
+    (void)psci(0x84000008,0);
+    printf("Thena: POWER OFF FAILED. Hold power button now.\n");
+    for (;;) { __asm__ volatile("wfi" ::: "memory"); }
+}
+
+static bool measure(bool log) {
+    Thermal t={};
+    t.sample(thermalIO);
+    set(latest,t.high);
+    if (t.high>load(maxDC)) set(maxDC,t.high);
+    inc(samples);
+    if (log || !t.safe()) {
+        for (unsigned i=0; i<banks; ++i)
+            printf("Thena TSENS%u ver=%x ctrl=%x ready=%u valid=%x max_dC=%u fault=%u format_or_range=%u\n",
+                i,t.version[i],t.ctrl[i],(t.ready>>i)&1,t.valid[i],t.maxDC[i],(t.fault>>i)&1,(t.rejected>>i)&1);
+    }
+    return t.safe();
+}
+static void guard() {
+    if (xhci_now_us()>=until) off("deadline");
+    if (!measure(false)) off(load(latest)>=limitDC ? "hot" : "sensor-loss",shortCheck);
+}
+static void monitor(void *,wait_result_t) {
+    for (;;) {
+        guard();
+        IOSleep(200);
+    }
+}
+
+using Send=bool (*)(unsigned,const uint8_t *,unsigned);
+
+static void hardware() {
+    const bool mapped=busIO.input();
+    const bool opened=mapped && bus.open(busIO);
+    set(health,mapped ? unsigned(bus.stage) : unsigned(Fault));
+    printf("Thena GENI mapped=%u stage=%u pins=%x/%x/%x/%x vote=%x added=%x cbcr=%x rcg=%x proto=%x clk=%x scl=%x state=%x depth=%u\n",
+        unsigned(mapped),load(health),bus.pins[0],bus.pins[1],bus.pins[2],bus.pins[3],bus.vote,bus.added,
+        bus.s0,bus.parent,bus.proto,bus.clk,bus.scl,bus.state,bus.rxDepth);
+    if (!opened) return;
+    // Read both descriptors before issuing the first HID command. A bad
+    // descriptor cannot supply a command register or a read length.
+    unsigned identified=0;
+    for (unsigned i=0; i<Ports && !bus.broken; ++i) {
+        guard();
+        bool id=bus.identify(Port(i),ep[i]);
+        printf("Thena HID port=%u verified=%u max=%u report=%u stage=%u irq=%x\n",
+            i,unsigned(id),ep[i].size,ep[i].reportLen,unsigned(bus.stage),bus.last);
+        if (id) identified|=1u<<i;
+    }
+    for (unsigned i=0; i<Ports && !bus.broken; ++i) {
+        if (!(identified&(1u<<i))) continue;
+        Port p=Port(i);
+        guard();
+        if (!bus.powerOrReset(p,ep[i],false)) break;
+        IOSleep(5);
+        if (!bus.powerOrReset(p,ep[i],true)) break;
+        // RESET completion is an active-low indication and a zero length.
+        // Stale pending packets before the ack are discarded, never replayed.
+        unsigned n=0;
+        const uint64_t deadline=xhci_now_us()+650000;
+        for (; n<130 && xhci_now_us()<deadline && !bus.broken; ++n) {
+            if (n%20==0) guard();
+            bool active=false;
+            if (!bus.low(p,active)) break;
+            if (active) {
+                uint8_t buf[inputMax]={};
+                if (!bus.transfer(p,nullptr,0,buf,ep[i].size)) break;
+                if (!get16(buf)) { set(usable,load(usable)|(1u<<i)); break; }
+            }
+            IOSleep(5);
+        }
+        printf("Thena HID reset port=%u ack=%u waits=%u stage=%u irq=%x\n",
+            i,(load(usable)>>i)&1,n,unsigned(bus.stage),bus.last);
+    }
+    if (bus.broken) set(usable,0);
+    set(health,unsigned(bus.stage));
+    printf("Thena HID usable=%u stage=%u irq=%x transfers=%u errors=%u\n",
+           load(usable),load(health),bus.last,bus.done,bus.errors);
+}
+
+static void silence(unsigned i, Send send) {
+    const uint8_t zero[8]={};
+    if (send) (void)send(i,zero,i==Keys ? 8 : 3);
+    decode[i].invalidate();
+}
+static void poll(Send send) {
+    unsigned mask=load(usable);
+    for (unsigned i=0; i<Ports; ++i) {
+        if (!(mask&(1u<<i))) continue;
+        const Port p=Port(i);
+        bool active=false;
+        if (!bus.low(p,active)) break;
+        if (!active) { empty[i]=0; continue; }
+        uint8_t buf[inputMax]={};
+        if (!bus.transfer(p,nullptr,0,buf,ep[i].size)) break;
+        Output out={};
+        auto frame=decode[i].convert(p,buf,ep[i].size,out);
+        if (frame==Invalid || frame==ResetDone) {
+            inc(drops);
+            silence(i,send);
+            if (++failures[i]>=3 || frame==ResetDone) mask &= ~(1u<<i);
+        } else if (frame==NoEvent) {
+            if (++empty[i]>=32) { silence(i,send); mask &= ~(1u<<i); }
+        } else {
+            empty[i]=0;
+            inc(reported[i]);
+            if (send && !send(i,out.bytes,out.count)) {
+                inc(drops);
+                silence(i,send);
+                if (++failures[i]>=3) mask &= ~(1u<<i);
+            } else {
+                failures[i]=0;
+                if (send) inc(delivered[i]);
+            }
+        }
+    }
+    if (bus.broken) {
+        for (unsigned i=0; i<Ports; ++i) if (mask&(1u<<i)) silence(i,send);
+        mask=0;
+    }
+    set(usable,mask);
+    set(health,unsigned(bus.stage));
+}
+
+static void begin() {
+    until=xhci_now_us()+uint64_t(runSeconds)*1000000;
+    const int32_t features=psci(0x8400000a,0x84000008);
+    printf("Thena bench preflight=%u cutoff_dC=%u seconds=%u PSCI_OFF_features=%d\n",
+        unsigned(shortCheck),limitDC,runSeconds,features);
+    status("enter");
+    yoga_bootlog_critical();
+    if (features<0) off("off-unconfirmed");
+    if (!thermalIO.sensors()) off("unmapped");
+    if (!measure(true)) off(load(latest)>=limitDC ? "hot" : "invalid");
+    status("measured");
+    yoga_bootlog_critical();
+    hardware();
+    status("probe");
+    yoga_bootlog_critical();
+    if (!load(usable)) off("no-input");
+    if (shortCheck) {
+        // Polling and decoding only, never deliver input before IOHIDFamily.
+        unsigned n=0;
+        while (xhci_now_us()<until && load(usable)) {
+            if (!(n%10)) guard();
+            if (!(n%100)) { status("probe"); yoga_bootlog_critical(); }
+            poll(nullptr);
+            IOSleep(10);
+            ++n;
+        }
+        off(load(usable) ? "complete" : "stopped");
+    }
+    guard();
+    thread_t thread=nullptr;
+    if (kernel_thread_start(monitor,nullptr,&thread)!=KERN_SUCCESS) off("no-monitor");
+    thread_deallocate(thread);
+}
+} // namespace Thena
+
+extern "C" void dell_bench_verify(void);
+extern "C" void dell_bench_verify(void) {
+    if (Thena::shortCheck || !Thena::load(Thena::usable)) Thena::off("log-unavailable",false);
+}
+extern "C" unsigned dell_input_mask(void);
+extern "C" unsigned dell_input_mask(void) { return Thena::shortCheck ? 0u : Thena::load(Thena::usable); }
+extern "C" void dell_input_pump(unsigned mask,Thena::Send send);
+extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
+    if (Thena::shortCheck || !send) return;
+    Thena::set(Thena::usable,mask & dell_input_mask());
+    Thena::set(Thena::published,Thena::load(Thena::usable));
+    while (dell_input_mask()) { Thena::poll(send); IOSleep(8); }
+}
