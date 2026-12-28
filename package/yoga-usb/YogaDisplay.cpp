@@ -48,6 +48,8 @@ void dell_frame_source(bool,bool);
 void dell_frame_sync(bool,unsigned);
 void dell_frame_poll(unsigned,uint64_t,unsigned);
 void dell_frame_work(uint64_t,uint64_t);
+void dell_present_slot(unsigned,uint64_t,bool);
+void dell_refresh_request(void);
 void dell_frame_view(unsigned,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 void dell_display_status(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
@@ -220,6 +222,28 @@ static void addTime(uint64_t &total,uint64_t delta) {
 static unsigned long long readTime(const uint64_t &total) {
     return (unsigned long long)__atomic_load_n(&total,__ATOMIC_RELAXED);
 }
+static unsigned permits,heldPermits,failedTimers,periodUs,highHoldUs,refreshEdits;
+static uint64_t heldTotal;
+void dell_refresh_request() {count(refreshEdits);}
+void dell_present_slot(unsigned interval,uint64_t waited,bool failed) {
+    count(permits);
+    __atomic_store_n(&periodUs,interval,__ATOMIC_RELAXED);
+    if(failed)count(failedTimers);
+    if(waited) {
+        addTime(heldTotal,waited);
+        if(waited>sample(highHoldUs))
+            __atomic_store_n(&highHoldUs,unsigned(waited>UINT32_MAX?UINT32_MAX:waited),__ATOMIC_RELAXED);
+        count(heldPermits);
+    }
+}
+static void presentStatus() {
+    char text[224];
+    const unsigned held=sample(heldPermits),errors=sample(failedTimers);
+    const int n=snprintf(text,sizeof text,
+        "\nThena submit permits=%u held=%u errors=%u attrs=%u period_us=%u total_us=%llu peak_us=%u\n",
+        sample(permits),held,errors,sample(refreshEdits),sample(periodUs),readTime(heldTotal),sample(highHoldUs));
+    if(n>0 && n<int(sizeof text))dell_bootlog_row(text,unsigned(n));
+}
 void dell_frame_poll(unsigned reason,uint64_t us,unsigned depth) {
     if(reason==1) {count(busyPolls);addTime(lockUs,us);}
     else if(reason==2) {
@@ -278,6 +302,7 @@ void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
 // Console handoff can suppress IOLog at the first validated swap. Emit one
 // numeric row per normal log tick. A blank transfer is not a UI surface.
 void dell_display_status(void) {
+    presentStatus();
     viewStatus();
     renderStatus();
     char text[320];

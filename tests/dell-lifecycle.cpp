@@ -309,6 +309,41 @@ static void exerciseSetup() {
         assert(relativeMillis(clockUs)==first/1000+1000);
         dell_bench_status();
         assert(trace.find("Thena setup boot_s=180 gui_s=900 end_ms="+std::to_string(first/1000+900000)+" ")!=string::npos);
+        if(scenario==85) {
+            assert(!warm60 && !warm62);
+            Thermal t={};bankPeaks=0;risePeak=0;
+            recent1=554;
+            t.high=600;t.maxDC[0]=553;t.maxDC[1]=554;t.maxDC[2]=600;t.maxDC[3]=370;
+            recordHeat(t);
+            recent1=600;
+            t.high=649;t.maxDC[2]=550;t.maxDC[3]=649;
+            recordHeat(t);
+            recent1=649;
+            t.high=590;t.maxDC[3]=580;t.maxDC[1]=590;
+            recordHeat(t);
+            assert(risePeak==49 && warm60==2 && warm62==1);
+            dell_bench_status();
+            assert(trace.find("Thena heat peaks=553/590/600/649 warm60=2 warm62=1 rise=49")!=string::npos);
+        }
+        if(scenario>=80 && scenario<=84) {
+            const unsigned i=scenario-80;
+            const unsigned dc[]={510,550,580,600,620};
+            const unsigned active[]={33334,50000,66667,100000,200000};
+            const unsigned idle[]={66667,83334,125000,200000,200000};
+            updatePace(dc[i]);
+            assert(load(paceBand)==i && !lastActionUs);
+            assert(dell_submit_us()==idle[i]);
+            lastActionUs=clockUs;
+            assert(dell_submit_us()==active[i]);
+            clockUs+=399999;
+            assert(dell_submit_us()==active[i]);
+            ++clockUs;assert(dell_submit_us()==idle[i]);
+            lastActionUs=++clockUs;assert(dell_submit_us()==200000);
+            lastCompleteUs=clockUs+1;assert(dell_submit_us()==200000);
+            lastCompleteUs=clockUs;lastActionUs=clockUs+1;assert(dell_submit_us()==idle[i]);
+            lastActionUs=clockUs;assert(dell_submit_us()==active[i]);
+            assert(!paceTicks && !paceLimited && cutoff()==first+900000000);
+        }
         if(scenario==78) {
             assert(dell_setup_divisor()==2);
             updatePace(550);assert(dell_setup_divisor()==3);
@@ -362,10 +397,10 @@ int main(int argc,char **argv) {
             }
             set(latest,oldLatest);set(recent2,prior);
             for(unsigned ms : {27999u,28000u,34617u,45999u,46000u,53999u,54000u,73999u,74000u,
-                               107999u,108000u,113177u,119999u,120000u}) {
+                               107999u,108000u,113177u,119999u,120000u,125000u,139999u,140000u}) {
                 clockUs=uint64_t(ms)*1000;
                 assert(dell_snapshot_burst()==((ms>=28000 && ms<46000)||(ms>=54000 && ms<74000)||
-                                               (ms>=108000 && ms<120000)));
+                                               (ms>=108000 && ms<140000)));
             }
             clockUs=34417000;
             guard();
@@ -409,6 +444,7 @@ int main(int argc,char **argv) {
             case 49:case 50:case 51:case 52:case 53:case 54:case 56:
             case 58:case 59:phase="deadline";break;
             case 75:case 55:case 65:case 69:case 70:phase="hot";break;
+            case 80:case 81:case 82:case 83:case 84:case 85:
             case 71:case 72:case 73:case 74:case 78:case 79:
             case 60:case 61:case 62:case 63:phase="deadline";break;
             case 76:case 77:case 64:case 66:case 67:case 68:phase="sensor-loss";break;
@@ -456,6 +492,7 @@ int main(int argc,char **argv) {
             assert(load(reported[0])==1 && load(reported[1])==unsigned(scenario!=12));
         }
         assert(load(stopping));
+        if(scenario>=80)assert(dell_submit_us()==200000);
         const auto last=trace.size();dell_bench_status();assert(trace.size()==last);
         if (scenario==57) assert(!starts && !mappedInput);
         if (scenario==55) assert(armed && clockUs<31000000 && syncs==3);

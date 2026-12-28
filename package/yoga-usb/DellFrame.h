@@ -143,3 +143,47 @@ extern "C" void dell_frame_view(unsigned event,uint64_t openUs,uint64_t flushUs,
                                 uint64_t closeUs,uint64_t writes,uint64_t copyUs);
 extern "C" void dell_pad_paint(void);
 extern "C" unsigned dell_setup_divisor(void);
+extern "C" unsigned dell_submit_us(void);
+extern "C" void dell_present_slot(unsigned interval,uint64_t waited,bool failed);
+extern "C" void dell_refresh_request(void);
+
+// All fields are owned by the display's work loop. The previous admission
+// bounds the next delay even if another queue kick arrives before the timer.
+// Never retain surfaces, publish a completion, or sleep while holding a gate.
+struct DellPresentClock {
+    uint64_t admittedUs=0,heldUs=0,readyAt=0;
+    unsigned generation=0;
+    void newHead() {heldUs=readyAt=0;}
+    void reset() {newHead();admittedUs=0;generation=0;}
+    template<class Timer>
+    bool defer(Timer *timer,uint64_t now,uint64_t mach,unsigned epoch,unsigned period) {
+        if(!timer || !period) {reset();return false;}
+        if(period>200000)period=200000;
+        if(generation!=epoch || now<admittedUs || (heldUs && now<heldUs))reset();
+        generation=epoch;
+        const uint64_t elapsed=now-admittedUs;
+        const bool pending=admittedUs && elapsed<period;
+        if(pending && timer->setTimeoutUS(period-unsigned(elapsed))==0) {
+            if(!heldUs) {heldUs=now;readyAt=mach;}
+            return true;
+        }
+        // Timer failure must not strand a GPU-complete queue head.
+        // Admission still requires the caller's full fence validation.
+        dell_present_slot(period,heldUs ? now-heldUs : 0,pending);
+        admittedUs=now;
+        return false;
+    }
+};
+
+// The macOS compositor can use refresh attributes without a VSync client.
+// Accept only the original 60 Hz interval (floor or nearest in 32.32).
+// Keep the original maximum/step for variable ranges that include 30 Hz.
+static inline bool dellRefreshRange(uint64_t *words,bool fixed,uint64_t ticks) {
+    constexpr uint64_t base=(1ull<<32)/60,limit=(1ull<<32)/30;
+    if(!words || !ticks || (words[0]!=base && words[0]!=base+1) || !words[1])return false;
+    const bool locked=fixed || (words[0]==words[2] && words[1]==words[3]);
+    if(!locked && (words[2]<limit || words[3]<ticks))return false;
+    words[0]=limit;words[1]=ticks;
+    if(locked) {words[2]=limit;words[3]=ticks;}
+    return true;
+}

@@ -112,11 +112,28 @@ static inline void inc(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);
 // Only the thread that observes the second prerequisite starts IOHID.
 static unsigned joined, bridgeStage, monitoring, stopping;
 static unsigned checks, retries, thirdPass, nearLimit, longWindows, longestUs, worstPoint;
-static uint64_t firstCopyUs, publishedUs;
+static uint64_t firstCopyUs, publishedUs, lastActionUs;
 // One writer (the monitor once armed). Never use telemetry for a safety decision.
 static uint64_t lastCompleteUs;
 static unsigned immediateReads, immediateFixed, missedAfterQuick, longestGapUs;
 static unsigned recent1, recent2;
+// Aggregate only successful desktop reads, never delay a safety shutdown
+// for a diagnostic. The boot writer can read the four peaks as one word.
+static uint64_t bankPeaks;
+static unsigned warm60,warm62,risePeak;
+static void recordHeat(const Thermal &t) {
+    uint64_t peaks=__atomic_load_n(&bankPeaks,__ATOMIC_RELAXED);
+    for(unsigned i=0;i<banks;++i) {
+        unsigned shift=i*16;
+        if(t.maxDC[i]>((peaks>>shift)&65535))
+            peaks=(peaks&~(uint64_t(65535)<<shift))|(uint64_t(t.maxDC[i])<<shift);
+    }
+    if(t.high>=600)inc(warm60);
+    if(t.high>=620)inc(warm62);
+    unsigned old=load(recent1);
+    if(old && t.high>old && t.high-old>load(risePeak))set(risePeak,t.high-old);
+    __atomic_store_n(&bankPeaks,peaks,__ATOMIC_RELEASE);
+}
 static unsigned acceptedActive[Ports], afterCopy[Ports], refused[Ports];
 
 // Merge accepted pad activity up to the next copy that changes the GOP.
@@ -248,6 +265,15 @@ static void setupStatus() {
 
 static void coolingStatus(const char *phase) {
     char text[192];
+    const uint64_t peaks=__atomic_load_n(&bankPeaks,__ATOMIC_ACQUIRE);
+    const unsigned high=load(warm62);
+    if(peaks) {
+        const int m=snprintf(text,sizeof text,
+            "\nThena heat peaks=%u/%u/%u/%u warm60=%u warm62=%u rise=%u\n",
+            unsigned(peaks&65535),unsigned((peaks>>16)&65535),unsigned((peaks>>32)&65535),
+            unsigned(peaks>>48),load(warm60),high,load(risePeak));
+        if(m>0 && m<int(sizeof text))dell_bootlog_row(text,unsigned(m));
+    }
     // Load subset counters before their parents. The sampler publishes
     // its timestamp last. The reader can reject an inconsistent snapshot.
     const unsigned deferred=load(missedAfterQuick);
@@ -341,6 +367,7 @@ static bool measure(bool log) {
             const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
             if(last && now>=last && now-last>load(longestGapUs))
                 set(longestGapUs,unsigned(now-last>0xffffffffu ? 0xffffffffu:now-last));
+            recordHeat(t);
             updatePace(t.high);
             set(recent2,load(recent1));
             set(recent1,t.high);
@@ -526,6 +553,7 @@ static void poll(Send send) {
                     if (engaged) inc(acceptedActive[i]);
                     if (visible) {
                         inc(afterCopy[i]);
+                        __atomic_store_n(&lastActionUs,xhci_now_us(),__ATOMIC_RELEASE);
                         if(p==Pad)startPadWindow();
                     }
                 }
@@ -629,9 +657,25 @@ extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
     }
     if (!dell_input_mask()) dell_hid_checkpoint(Thena::LostInput);
 }
-// Only the software VSync timer for the known 60 Hz firmware GOP consumes
-// this hint. No panel programming, EC, PMIC, fan or clock register access.
-// A stale monitor can never request a faster software tick.
+// Unlike the optional VSync client, the Dell GPU-completed queue is active
+// during Setup Assistant. Cap *admission*, not the panel. Cooling policy and
+// this reader share only atomics. The extra idle cap never speeds up a band.
+extern "C" unsigned dell_submit_us(void);
+extern "C" unsigned dell_submit_us(void) {
+    using namespace Thena;
+    if(shortCheck || !load(monitoring))return 0;
+    const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
+    const uint64_t action=__atomic_load_n(&lastActionUs,__ATOMIC_ACQUIRE);
+    const uint64_t now=xhci_now_us();
+    if(load(stopping) || !last || now<last || now-last>400000)return 200000;
+    const unsigned band=load(paceBand);
+    const bool interactive=action && now>=action && now-action<400000;
+    const unsigned active=(tickDivisor(band)*1000000u+59u)/60u;
+    const unsigned idle=band>=3 ? 200000u : band==2 ? 125000u : band==1 ? 83334u : 66667u;
+    return interactive || active>idle ? active : idle;
+}
+// Keep the optional software VSync hint for clients that register for it.
+// No panel programming, EC, PMIC, fan or clock register access.
 extern "C" unsigned dell_setup_divisor(void);
 extern "C" unsigned dell_setup_divisor(void) {
     using namespace Thena;
@@ -667,7 +711,7 @@ extern "C" bool dell_snapshot_burst(void) {
     const unsigned ms=Thena::relativeMillis(xhci_now_us());
     const unsigned end=Thena::relativeMillis(Thena::cutoff());
     return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000) ||
-           (ms>=108000 && ms<120000) || (ms<end && end-ms<=8000);
+           (ms>=108000 && ms<140000) || (ms<end && end-ms<=8000);
 }
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_start(void) { Thena::begin(); }
