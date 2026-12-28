@@ -61,6 +61,7 @@ struct Frame {
     bool fenceWakeSource=false,traceGpuComplete=false,directOn=false,gpuBypass=false,phase1=false;
     bool shadowValid=true,latchCoarseWake=false,gpuRetired=false,transferred=false;
     Dummy periodEst,scanReturn,snapshotPin;
+    struct Views {unsigned resets=0;void clear(){++resets;}} dellViews;
     unsigned traceId(const void *){return 1;}
     void obsInc(unsigned){}
     void stat(unsigned){}
@@ -75,7 +76,7 @@ struct Frame {
 #include "fences.inc"
 };
 int main(){
-    renderStatus();assert(line.empty());
+    viewStatus();renderStatus();assert(line.empty());
     Frame d;
     OriginalLegacySwapRequest a,b;
     d.head=&a;
@@ -97,11 +98,17 @@ int main(){
     dell_frame_work(800,2250);dell_frame_work(10,50);
     renderStatus();
     assert(line=="\nThena render busy=1 pending=3 other=2 depth=2 lock_us=800 gpu_us=252000 other_us=2200 wait_us=255000 max_us=255000 map_us=810 copy_us=2300 retired=0\n");
+    dell_frame_view(DellAdded,75,100,3,1u<<20,2100);
+    dell_frame_view(DellShared,1,110,2,4,310);
+    dell_frame_view(DellReplaced,25,90,45,(1u<<20)-4,75);
+    dell_frame_view(DellUncached,25,105,50,0,55);
+    viewStatus();
+    assert(line=="\nThena views bypass=1 shared=1 added=1 evict=1 open_us=126 flush_us=405 close_us=100 large=1 large_us=2100 peak_us=2100\n");
     d.fenceTick();assert(d.reads==1); // stale timer
     d.head=&b;d.kickSwapQueue();assert(d.fenceFor==&b && d.fenceTarget==77);
     d.validated[0]=&b;
     assert(!d.cancelSwapsAfterTimeout() && !d.timer.delay && !d.shadowValid && !d.fenceCaptured && !d.validated[0]);
-    assert(!d.fenceFor);d.fenceTick();assert(d.reads==1);
+    assert(!d.fenceFor && d.dellViews.resets==1);d.fenceTick();assert(d.reads==1);
     now+=500000000;
     submitted=UINT32_MAX;finished=UINT32_MAX-1;d.kickSwapQueue();assert(d.fenceTarget==UINT32_MAX);
     submitted=1;finished=0;d.fenceTick();assert(d.reads==2); // wrap

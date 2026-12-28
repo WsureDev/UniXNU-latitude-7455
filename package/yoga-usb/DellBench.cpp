@@ -114,6 +114,55 @@ static uint64_t lastCompleteUs;
 static unsigned immediateReads, immediateFixed, missedAfterQuick, longestGapUs;
 static unsigned recent1, recent2;
 static unsigned acceptedActive[Ports], afterCopy[Ports], refused[Ports];
+
+// Merge accepted pad activity up to the next copy that changes the GOP.
+// This bounds a software interval only. A concurrent animation may change
+// other pixels. Do not retain a report, gesture, key or coordinates.
+static uint64_t padSince,padSumUs;
+static unsigned fastPauses,padPairs,pad33,pad66,padPeakUs;
+static void startPadWindow() {
+    uint64_t expected=0;
+    __atomic_compare_exchange_n(&padSince,&expected,xhci_now_us(),false,
+                                __ATOMIC_RELEASE,__ATOMIC_RELAXED);
+}
+static void finishPadWindow() {
+    if(!__atomic_load_n(&padSince,__ATOMIC_ACQUIRE))return;
+    const uint64_t from=__atomic_exchange_n(&padSince,0ull,__ATOMIC_ACQ_REL);
+    const uint64_t to=xhci_now_us();
+    if(!from || to<from || to-from>uint64_t(runSeconds)*1000000)return;
+    const unsigned us=unsigned(to-from);
+    inc(padPairs);
+    if(us>=33000)inc(pad33);
+    if(us>=66000)inc(pad66);
+    __atomic_fetch_add(&padSumUs,uint64_t(us),__ATOMIC_RELAXED);
+    if(us>load(padPeakUs))set(padPeakUs,us);
+}
+static void padStatus() {
+    char text[224];
+    const unsigned peak=load(padPeakUs);
+    const auto sum=__atomic_load_n(&padSumUs,__ATOMIC_ACQUIRE);
+    const unsigned slow=load(pad66),late=load(pad33);
+    const int n=snprintf(text,sizeof text,
+        "\nThena padtime fast=%u pairs=%u late33=%u late66=%u total_us=%llu peak_us=%u\n",
+        load(fastPauses),load(padPairs),late,slow,(unsigned long long)sum,peak);
+    if(n>0 && n<int(sizeof text))dell_bootlog_row(text,unsigned(n));
+}
+// Wake sooner only after a new non-neutral pad submission past first GOP.
+// No extra read unless the same existing active-low check requests it.
+// The last two fresh validated readings can only disable this speedup.
+static unsigned inputSleep(unsigned previous,unsigned &budget) {
+    if(load(afterCopy[Pad])!=previous)budget=3;
+    if(!budget)return 8;
+    const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
+    const uint64_t t=xhci_now_us();
+    const unsigned a=load(recent1),b=load(recent2);
+    if(shortCheck || !load(monitoring) || load(stopping) || !(load(usable)&(1u<<Pad)) ||
+       !last || t<last || t-last>400000 || a<50 || b<50 || a>=610 || b>=610 || load(latest)>=610) {
+        budget=0;return 8;
+    }
+    --budget;inc(fastPauses);return 4;
+}
+
 static void signalReady(unsigned bit) {
     if (shortCheck) return;
     const unsigned previous=__atomic_fetch_or(&joined,bit,__ATOMIC_ACQ_REL);
@@ -180,7 +229,7 @@ static void coolingStatus(const char *phase) {
 // Use the same independent channel as the boot log writer after console handoff.
 static void status(const char *phase) {
     if (!shortCheck && load(monitoring)) {
-        if (phase[0]=='r' || phase[0]=='d') coolingStatus(phase);
+        if (phase[0]=='r' || phase[0]=='d') {padStatus();coolingStatus(phase);}
         bridgeStatus();
     }
     char line[224];
@@ -427,7 +476,10 @@ static void poll(Send send) {
                 if (deliver) {
                     inc(delivered[i]);
                     if (engaged) inc(acceptedActive[i]);
-                    if (visible) inc(afterCopy[i]);
+                    if (visible) {
+                        inc(afterCopy[i]);
+                        if(p==Pad)startPadWindow();
+                    }
                 }
             }
         }
@@ -497,6 +549,10 @@ extern "C" void dell_hid_checkpoint(Thena::HidStage);
 extern "C" void dell_hid_checkpoint(Thena::HidStage stage) {
     Thena::set(Thena::bridgeStage,unsigned(stage));
 }
+extern "C" void dell_pad_paint(void);
+extern "C" void dell_pad_paint(void) {
+    if(!Thena::shortCheck)Thena::finishPadWindow();
+}
 extern "C" void dell_gop_copy(void);
 extern "C" void dell_gop_copy(void) {
     if (Thena::shortCheck) return;
@@ -515,7 +571,12 @@ extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
         Thena::set(Thena::published,mask);
         dell_hid_checkpoint(Thena::Running);
     }
-    while (dell_input_mask() && !Thena::load(Thena::stopping)) { Thena::poll(send); IOSleep(8); }
+    unsigned budget=0;
+    while (dell_input_mask() && !Thena::load(Thena::stopping)) {
+        const unsigned previous=Thena::load(Thena::afterCopy[Thena::Pad]);
+        Thena::poll(send);
+        IOSleep(Thena::inputSleep(previous,budget));
+    }
     if (!dell_input_mask()) dell_hid_checkpoint(Thena::LostInput);
 }
 // Only the ordinary root READ(10) data phase consumes this hint. Never let

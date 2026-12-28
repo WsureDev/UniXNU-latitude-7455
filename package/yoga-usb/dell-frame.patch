@@ -8,16 +8,17 @@
  #include <IOKit/IOLib.h>
  #include <IOKit/IOMemoryDescriptor.h>
  #include <IOKit/IOWorkLoop.h>
-@@ -446,6 +447,8 @@
+@@ -446,6 +447,9 @@
      OSDeclareDefaultStructors(NativeLegacyDisplay)
      IOMemoryMap *bootMapping=nullptr;
      void *shadow=nullptr;uint64_t shadowBytes=0;bool shadowValid=false;
 +    bool dellWasXr10=false;
 +    unsigned dellPowerEpoch=1,dellPaintEpoch=0;
++    DellReadViews<IOMemoryMap> dellViews;
      bool primary=false;
      bool logicalPM=false;
      bool transferred=false;
-@@ -665,6 +668,10 @@
+@@ -665,6 +669,10 @@
      uint32_t fenceTarget=0;
      uint64_t fenceSince=0;
      bool fenceCaptured=false,fenceSlow=false;
@@ -28,7 +29,7 @@
      bool gopSurfaceFence=false,gopDirectPipeline=false,gopFenceIrq=false,gopTimedPresent=false,timedKickDeferred=false;
      bool e1HaveSurf=false,fenceWatchArmed=false;
      uint32_t e1SurfTarget[2]={0,0},e1SurfEpoch=0;
-@@ -720,6 +727,17 @@
+@@ -720,6 +728,17 @@
      }
      void startDirect() {
          unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
@@ -46,7 +47,7 @@
          if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
          IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
          mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
-@@ -881,6 +899,7 @@
+@@ -881,6 +900,7 @@
          if(fenceFor!=request) {
              disarmFenceWatch();
              fenceFor=request;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
@@ -54,7 +55,7 @@
              e1HaveSurf=false;e1SurfTarget[0]=e1SurfTarget[1]=0;e1SurfEpoch=0;
              e1StartUs=e1SurfReadyUs=e1GlobalReadyUs=0;e1Flags=0;
          }
-@@ -936,6 +955,13 @@
+@@ -936,6 +956,13 @@
              if(globalDone && !e1GlobalReadyUs)e1GlobalReadyUs=now;
          }
          const bool ready=(gopSurfaceFence && e1HaveSurf)?surfDone:globalDone;
@@ -68,7 +69,7 @@
          if(ready) {
              disarmFenceWatch();
              if(fenceTimer)fenceTimer->cancelTimeout();
-@@ -1000,7 +1026,12 @@
+@@ -1000,7 +1027,12 @@
              native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
              fenceTimer->setTimeoutUS(12000);
          } else {
@@ -82,20 +83,29 @@
          }
          return false;
      }
-@@ -1366,7 +1397,11 @@
+@@ -1366,7 +1398,12 @@
          };
          if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
      }
 -    void free() override {stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
 +    void free() override {
 +        stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;
++        dellViews.clear();
 +        if(shadow){IOFreeAligned(shadow,(vm_size_t)shadowBytes);shadow=nullptr;shadowBytes=0;}
 +        OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();
 +    }
      void stop(IOService *provider) override {
          stopVsync();
          transferred=false;for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
-@@ -1477,6 +1512,7 @@
+@@ -1375,6 +1412,7 @@
+         auto revoke=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
+             auto *d=static_cast<NativeLegacyDisplay *>(owner);
+             d->disarmFenceWatch();
++            d->dellViews.clear();
+             d->directToBoot();
+             if(d->latchRequest && d->phase1){Phase1Write update;obsInc(4);}
+             d->latchRequest=nullptr;d->pendingSlot=-1;d->pendingE1={};
+@@ -1477,6 +1515,7 @@
      IOReturn setPowerState(unsigned long ordinal,IOService *device) override {
          if(!logicalPM)return IOMobileFramebufferLegacy::setPowerState(ordinal,device);
          if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
@@ -103,7 +113,15 @@
          native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
          IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
          native_legacy_pm_observed(4,status,ordinal);return status;
-@@ -1596,6 +1632,16 @@
+@@ -1549,6 +1588,7 @@
+         OSObject *surface=nullptr;
+         memcpy(&surface,reinterpret_cast<const unsigned char *>(request)+kRequestSurfaces,sizeof(surface));
+         if(!surface) {
++            dellViews.clear();
+             // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
+             PE_Video blank={};
+             uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
+@@ -1596,6 +1636,16 @@
          if(!gpuBypass) {
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
          }
@@ -120,16 +138,28 @@
          noteSurface(surface,memory);
          const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
          const bool half=nativeHalf(format,planes);
-@@ -1673,11 +1719,48 @@
+@@ -1673,11 +1723,70 @@
          }
          // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
          // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
++        const bool hold=dellViewEligible(xr10,directOn,gpuBypass,width,height,sourceStride,
++                                         allocation,memory->getLength());
 +        const uint64_t dellMapStart=nowUs();
++        const unsigned viewEpoch=__atomic_load_n(&dellPowerEpoch,__ATOMIC_ACQUIRE);
++        dellViews.begin(hold,viewEpoch,dellMapStart);
          IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
++        if(!source && dellViews.held[0]) {
++            // Release the optional references under pressure and retry
++            // exactly once with the original, transient mapping policy.
++            dellViews.clear();
++            source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
++        }
          if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {
++            dellViews.clear();
              OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
          }
 -        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        const uint64_t dellOpened=nowUs();
 +        const uint64_t flushBytes=dellCacheExtent(width,height,sourceStride,allocation,source->getLength(),xr10 && !directOn);
 +        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)flushBytes,false);
 +        const uint64_t dellMapped=nowUs();
@@ -142,6 +172,7 @@
 +            }
 +            if(shadow && shadowBytes==length) {
 +                if(!native_legacy_prepare_scanout()) {
++                    dellViews.clear();
 +                    OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
 +                }
 +                const unsigned generation=__atomic_load_n(&dellPowerEpoch,__ATOMIC_ACQUIRE);
@@ -155,10 +186,18 @@
 +                if(writes!=UINT64_MAX) {
 +                    __asm__ volatile("dsb sy" ::: "memory");
 +                    uint64_t end;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(end));
++                    const uint64_t painting=nowUs()-copyUs;
++                    if(writes)dell_pad_paint();
 +                    native_legacy_copy_timing_observed(end-begin,writes);
-+                    dell_frame_work(dellMapped-dellMapStart,nowUs()-copyUs);
++                    dell_frame_work(dellMapped-dellMapStart,painting);
 +                    dellWasXr10=xr10;dellPaintEpoch=generation;shadowValid=true;
-+                    OSSafeReleaseNULL(source);transferred=true;
++                    const uint64_t closeStart=nowUs();
++                    const unsigned action=dellViews.finish(source,hold,
++                        __atomic_load_n(&dellPowerEpoch,__ATOMIC_ACQUIRE),closeStart);
++                    OSSafeReleaseNULL(source);
++                    dell_frame_view(action,dellOpened-dellMapStart,dellMapped-dellOpened,
++                                    nowUs()-closeStart,writes,painting);
++                    transferred=true;
 +                    countFormat(xr10?9:8);obsPath(xr10?5:4);
 +                    native_legacy_transfer_observed(kIOReturnSuccess,request,length);
 +                    finishTransfer(request,false,mach_absolute_time());
@@ -167,13 +206,15 @@
 +                shadowValid=false;
 +            }
 +        }
++        dellViews.clear();
          if(half) {
              if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
-@@ -1804,6 +1887,7 @@
+@@ -1804,6 +1913,8 @@
      // frame is not held behind the cancelled one. The family only logs the result; the slot used to be a guard that panicked.
      bool cancelSwapsAfterTimeout() override {
          native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
++        dellViews.clear();
 +        shadowValid=false;
          disarmFenceWatch();
          if(fenceTimer)fenceTimer->cancelTimeout();

@@ -48,6 +48,7 @@ void dell_frame_source(bool,bool);
 void dell_frame_sync(bool,unsigned);
 void dell_frame_poll(unsigned,uint64_t,unsigned);
 void dell_frame_work(uint64_t,uint64_t);
+void dell_frame_view(unsigned,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 void dell_display_status(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
@@ -235,6 +236,27 @@ void dell_frame_sync(bool complete,unsigned waited) {
 void dell_frame_work(uint64_t mapUs,uint64_t copyUs) {
     addTime(mappedUs,mapUs);addTime(copiedUs,copyUs);
 }
+// Index order follows DellViewEvent. Source addresses and identifiers
+// never enter the log, only aggregate durations and counts.
+static unsigned viewEvents[4],largePaints,maxPaintUs;
+static uint64_t openTime,flushTime,closeTime,largeTime;
+void dell_frame_view(unsigned event,uint64_t openUs,uint64_t flushUs,
+                     uint64_t closeUs,uint64_t writes,uint64_t copyUs) {
+    count(viewEvents[event<4?event:0]);
+    addTime(openTime,openUs);addTime(flushTime,flushUs);addTime(closeTime,closeUs);
+    if(writes>=(1ull<<20)) {count(largePaints);addTime(largeTime,copyUs);}
+    if(copyUs>sample(maxPaintUs))__atomic_store_n(&maxPaintUs,unsigned(copyUs>UINT32_MAX?UINT32_MAX:copyUs),__ATOMIC_RELAXED);
+}
+static void viewStatus() {
+    if(!sample(synchronizedFrames))return;
+    char text[336];
+    const int n=snprintf(text,sizeof text,
+        "\nThena views bypass=%u shared=%u added=%u evict=%u open_us=%llu flush_us=%llu close_us=%llu large=%u large_us=%llu peak_us=%u\n",
+        sample(viewEvents[0]),sample(viewEvents[1]),sample(viewEvents[2]),sample(viewEvents[3]),
+        readTime(openTime),readTime(flushTime),readTime(closeTime),sample(largePaints),
+        readTime(largeTime),sample(maxPaintUs));
+    if(n>0 && n<int(sizeof text))dell_bootlog_row(text,unsigned(n));
+}
 static void renderStatus() {
     if(!sample(synchronizedFrames) && !sample(deferred))return;
     char text[352];
@@ -256,6 +278,7 @@ void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
 // Console handoff can suppress IOLog at the first validated swap. Emit one
 // numeric row per normal log tick. A blank transfer is not a UI surface.
 void dell_display_status(void) {
+    viewStatus();
     renderStatus();
     char text[320];
     const int n=snprintf(text,sizeof text,

@@ -8,6 +8,59 @@ static inline bool dellPanelSize(uint32_t w,uint32_t h) {
     return w==2560 && (h==1596 || h==1600);
 }
 
+// The display work loop owns at most three read-only mappings (72 MiB).
+// Every swap still calls IOMemoryDescriptor::map(). IOKit may share the
+// existing object after checking task, options and extent. Never reuse a
+// saved address or infer compatibility from the request/IOSurface pointer.
+enum DellViewEvent : unsigned { DellUncached, DellShared, DellAdded, DellReplaced };
+template<class Mapping> struct DellReadViews {
+    static constexpr unsigned slots=3;
+    Mapping *held[slots]={};
+    unsigned epoch=0;
+    uint64_t lastUse=0;
+    void clear() {
+        epoch=0;lastUse=0;
+        for(auto &entry:held) {
+            Mapping *old=entry;entry=nullptr;
+            if(old)old->release();
+        }
+    }
+    void begin(bool eligible,unsigned generation,uint64_t t) {
+        // Expire at the next request after an idle period. Power changes
+        // only bump the epoch from PM context, never unmap from that thread.
+        if(!eligible || epoch!=generation || t<lastUse || t-lastUse>1000000)clear();
+        epoch=eligible ? generation : 0;
+    }
+    // Called only after the copy and store barrier. Transfer the current
+    // reference on a miss. A hit has an extra reference from map(), which
+    // the caller releases as usual. The cache supplies no pointer to read.
+    unsigned finish(Mapping *&current,bool eligible,unsigned generation,uint64_t t) {
+        if(!eligible || !current || !epoch || generation!=epoch ||
+           !current->getLength() || current->getLength()>(24ull<<20)) {
+            clear();return DellUncached;
+        }
+        lastUse=t;
+        unsigned i=0;
+        while(i<slots && held[i]!=current)++i;
+        const bool hit=i<slots;
+        if(!hit)i=slots-1;
+        Mapping *old=held[i];
+        for(;i>0;--i)held[i]=held[i-1];
+        held[0]=current;
+        if(hit)return DellShared;
+        current=nullptr;
+        if(old) {old->release();return DellReplaced;}
+        return DellAdded;
+    }
+};
+static inline bool dellViewEligible(bool xr10,bool direct,bool bypass,uint32_t w,uint32_t h,
+        uint64_t stride,uint64_t allocation,uint64_t extent) {
+    // Only the verified linear color + A8 layout, on this board. Other
+    // formats, a short descriptor or excess backing use one-shot maps.
+    return xr10 && !direct && !bypass && dellPanelSize(w,h) && stride==uint64_t(w)*4 &&
+           allocation>=uint64_t(w)*h*5 && allocation<=extent && extent<=(24ull<<20);
+}
+
 // The copy reads only the tightly packed color plane on this panel. Keep
 // the original maintenance range for all other formats and layouts.
 static inline uint64_t dellCacheExtent(uint32_t w,uint32_t h,uint64_t stride,
@@ -86,3 +139,6 @@ extern "C" void dell_frame_source(bool xr10,bool half);
 extern "C" void dell_frame_sync(bool complete,unsigned waited);
 extern "C" void dell_frame_poll(unsigned reason,uint64_t us,unsigned depth);
 extern "C" void dell_frame_work(uint64_t mapUs,uint64_t copyUs);
+extern "C" void dell_frame_view(unsigned event,uint64_t openUs,uint64_t flushUs,
+                                uint64_t closeUs,uint64_t writes,uint64_t copyUs);
+extern "C" void dell_pad_paint(void);

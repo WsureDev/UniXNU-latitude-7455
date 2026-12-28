@@ -27,7 +27,7 @@ static void dell_hid_launch() { assert(armed && ++starts==1); }
 static void IOSleep(unsigned ms) {
     clockUs+=1000u*ms;
     if (scenario==29) clockUs+=4000;
-    if (ms==8 && scenario>=49 && ++cycles>=(scenario==59 ? 571u : 5u)) throw PausePump{};
+    if ((ms==8 || ms==4) && scenario>=49 && ++cycles>=(scenario==59 ? 571u : 5u)) throw PausePump{};
 }
 static void yoga_bootlog_critical() { ++syncs; }
 using thread_t=void *;
@@ -205,6 +205,10 @@ static void exerciseDesktop() {
         clockUs=30000000;
         dell_gop_copy(); // an extra signal cannot move the timestamp
     }
+    if(scenario==49 || scenario==50 || scenario==59) {
+        // Two fresh healthy samples as if the independent monitor ran.
+        set(recent1,580);set(recent2,609);lastCompleteUs=clockUs;
+    }
     const unsigned mask=scenario==52 ? 1u : (scenario==53 ? 0u : 3u);
     try { dell_input_pump(mask,submitUI); }
     catch (const PausePump &) {}
@@ -235,6 +239,40 @@ static void exerciseDesktop() {
         }
     }
     if (scenario==55) assert(clockUs>=30000000);
+    if(scenario==49 || scenario==50) {
+        assert(load(fastPauses)==3 && cycles==5 && padSince);
+        // Only the first accepted report in the outstanding group counts.
+        const uint64_t first=padSince;
+        startPadWindow();assert(padSince==first);
+        clockUs=first+33000;dell_pad_paint();dell_pad_paint();
+        assert(padPairs==1 && pad33==1 && !pad66 && padPeakUs==33000 && !padSince);
+        startPadWindow();clockUs+=66000;dell_pad_paint();
+        assert(padPairs==2 && pad33==2 && pad66==1 && padPeakUs==66000 && padSumUs==99000);
+        startPadWindow();clockUs+=32000;dell_pad_paint();
+        padStatus();
+        assert(trace.find("Thena padtime fast=3 pairs=3 late33=2 late66=1 total_us=131000 peak_us=66000")!=string::npos);
+        // A backward clock and a stale marker cannot enter the aggregate.
+        startPadWindow();--clockUs;dell_pad_paint();assert(!padSince && padPairs==3);++clockUs;
+        unsigned budget=0;
+        lastCompleteUs=clockUs;set(latest,580);
+        const auto fresh=[&]() {return inputSleep(load(afterCopy[Pad])-1,budget);};
+        assert(fresh()==4 && budget==2);
+        set(recent1,610);assert(fresh()==8 && !budget);
+        set(recent1,579);set(recent2,610);assert(fresh()==8 && !budget);
+        set(recent2,600);set(latest,610);assert(fresh()==8 && !budget);
+        set(latest,600);lastCompleteUs=clockUs-400001;assert(fresh()==8 && !budget);
+        lastCompleteUs=clockUs+1;assert(fresh()==8 && !budget);
+        lastCompleteUs=clockUs;set(monitoring,0);assert(fresh()==8 && !budget);set(monitoring,1);
+        set(usable,1);assert(fresh()==8 && !budget);set(usable,3);
+        set(stopping,1);assert(fresh()==8 && !budget);set(stopping,0);
+        assert(inputSleep(load(afterCopy[Pad]),budget)==8 && !budget);
+    } else if(scenario==59) {
+        assert(load(fastPauses)==41 && padSince && !padPairs);
+        dell_pad_paint();assert(!padSince && padPairs==1 && pad66==1);
+    } else {
+        assert(!load(fastPauses));
+        if(scenario==51 || scenario==52 || scenario==53 || scenario==56 || scenario==58)assert(!padSince);
+    }
     monitor(nullptr,0);
     assert(false);
 }
