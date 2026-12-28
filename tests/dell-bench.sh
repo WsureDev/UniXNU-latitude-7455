@@ -26,4 +26,7 @@ for mode in true false;do
     if grep -E 'yoga_safe_mmio|__asm__|#include' "$work/ThenaFixture.inc";then exit 1;fi
     "$compiler" "${flags[@]}" tests/dell-lifecycle.cpp -o "$work/runner"
     for i in {0..32};do "$work/runner" "$i";done
+    if [[ $mode == true ]];then
+        for i in {33..48};do "$work/runner" "$i";done
+    fi
 done

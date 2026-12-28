@@ -7,6 +7,9 @@
 namespace Thena {
 enum Port : unsigned { Keys, Pad, Ports };
 constexpr unsigned inputMax = 64;
+// Snapshot 401 on this unit. Never derive a buffer size from the bus.
+constexpr unsigned reportBytes(Port p) { return p==Keys ? 96u : 676u; }
+constexpr unsigned reportMax = reportBytes(Pad);
 constexpr uint8_t address(Port p) { return p == Keys ? 5 : 0x2c; }
 
 inline unsigned get16(const uint8_t *b) { return unsigned(b[0]) | (unsigned(b[1]) << 8); }
@@ -15,20 +18,69 @@ struct Endpoint {
     unsigned size;
     unsigned command;
     unsigned reportLen;
+    unsigned reportReg;
     bool accept(Port p, const uint8_t *d, unsigned len) {
-        size = command = reportLen = 0;
+        size = command = reportLen = reportReg = 0;
         if (!d || len != 30 || get16(d) != 30 || get16(d + 2) != 0x100) return false;
         if (p != Keys && p != Pad) return false;
         if (get16(d+20) != (p == Keys ? 0x6243u : 0x04f3u) ||
             get16(d+22) != (p == Keys ? 0u : 0x32fbu)) return false;
         const unsigned n = get16(d+10), cmd = get16(d+16), r = get16(d+4);
-        if (n > inputMax || n < (p == Keys ? 11u : 31u) || !cmd || cmd == 0xffff ||
-            !r || r > 4096 || !get16(d+6) || cmd == 0x20 || cmd == get16(d+6) ||
-            cmd == get16(d+8) || cmd == get16(d+12) || cmd == get16(d+18)) return false;
+        const unsigned reg = get16(d+6);
+        if (n != (p == Keys ? 11u : 31u) || r != reportBytes(p) || reg==cmd) return false;
+        for (unsigned j=0; j<2; ++j) {
+            const unsigned v=j ? cmd : reg;
+            if (!v || v==0xffff || v==0x20 || v==get16(d+8) ||
+                v==get16(d+12) || v==get16(d+18)) return false;
+        }
+        reportReg = reg;
         size = n;
         command = cmd;
         reportLen = r;
         return true;
+    }
+};
+
+// Confirm the input bit counts that the fixed translator depends on. Other
+// reports (LEDs, vendor data, features) do not change this input layout.
+// No allocation, raw descriptor logging or unbounded HID item stack.
+struct ReportShape {
+    unsigned id1, id84;
+    bool check(Port port, const uint8_t *d, unsigned n) {
+        *this={};
+        if (port>=Ports || !d || n!=reportBytes(port)) return false;
+        struct State { unsigned id, size, count; } st={}, stack[4]={};
+        unsigned depth=0, collections=0;
+        for (unsigned pos=0; pos<n;) {
+            const uint8_t item=d[pos++];
+            const unsigned len=(item&3)==3 ? 4 : (item&3);
+            if (item==0xfe || len>n-pos) return false;
+            unsigned value=0;
+            for (unsigned j=0; j<len; ++j) value|=unsigned(d[pos++])<<(j*8);
+            switch (item&0xfc) {
+                case 0xa0: if (!len || ++collections>16) return false; break; // Collection
+                case 0xc0: if (len || !collections) return false; --collections; break;
+                case 0xa4: if (len || depth>=4) return false; stack[depth++]=st; break;
+                case 0xb4: if (len || !depth) return false; st=stack[--depth]; break;
+                case 0x74: st.size=value; break;
+                case 0x94: st.count=value; break;
+                case 0x84:
+                    if (len!=1 || !value) return false;
+                    st.id=value;
+                    break;
+                case 0x80: { // Input, including constant padding
+                    if (!len || !collections || !st.id || !st.size || st.size>512 ||
+                        !st.count || st.count>512 || st.size*st.count>512) return false;
+                    if (st.id!=1 && st.id!=0x54) break;
+                    unsigned &bits=st.id==1 ? id1 : id84;
+                    bits+=st.size*st.count;
+                    if (bits>512) return false;
+                    break;
+                }
+            }
+        }
+        if (depth || collections) return false;
+        return port==Keys ? id1==64 : ((id1==24 || id1==64) && id84==224);
     }
 };
 

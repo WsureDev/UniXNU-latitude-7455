@@ -72,6 +72,31 @@ static Translator decode[Ports];
 static unsigned maxDC, latest, samples, usable, published, reported[Ports], delivered[Ports], drops, health;
 static unsigned empty[Ports], failures[Ports];
 static uint64_t until;
+// Single poller. These counters are emitted only by the short run on exit.
+// A reset acknowledgement is never a sample. No input contents are logged.
+struct InputStats {
+    unsigned polls, low, reads, idle, other, bad, reset, active;
+};
+static InputStats inputStats[Ports];
+static uint8_t reportBuffer[reportMax];
+
+static bool activity(Port p,const Output &out) {
+    if (p==Pad) return out.bytes[0] || out.bytes[1] || out.bytes[2];
+    if (out.bytes[0]) return true;
+    for (unsigned k=2; k<8; ++k) if (out.bytes[k]>3) return true;
+    return false;
+}
+static void inputStatus() {
+    for (unsigned i=0; i<Ports; ++i) {
+        const auto &s=inputStats[i];
+        char line[192];
+        int n=snprintf(line,sizeof line,
+            "\nThena Input port=%u polls=%u low=%u reads=%u idle=%u other=%u bad=%u reset=%u active=%u\n",
+            i,s.polls,s.low,s.reads,s.idle,s.other,s.bad,s.reset,s.active);
+        for (int j=0; j<n && j<int(sizeof line)-1; ++j) yoga_bootlog_putc(line[j]);
+    }
+}
+
 static inline unsigned load(const unsigned &x) {return __atomic_load_n(&x,__ATOMIC_ACQUIRE);}
 static inline void set(unsigned &x,unsigned n) {__atomic_store_n(&x,n,__ATOMIC_RELEASE);}
 static inline void inc(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);}
@@ -98,6 +123,7 @@ static int32_t psci(uint32_t op,uint32_t arg) {
 }
 
 [[noreturn]] static void off(const char *why, bool flush=true) {
+    if (shortCheck && (inputStats[0].polls || inputStats[1].polls)) inputStatus();
     status(why);
     if (flush) yoga_bootlog_critical();
     // Hamoa uses the same SMC conduit as ArmCpu. Never reset into a boot loop.
@@ -162,6 +188,54 @@ static void monitor(void *,wait_result_t) {
 
 using Send=bool (*)(unsigned,const uint8_t *,unsigned);
 
+// Allow the device to settle after SET_POWER(ON), with a fresh thermal
+// check before the next I2C operation. Never issue a sleep or feature write.
+static bool powerOn(Port p,unsigned &ons) {
+    guard();
+    if (!bus.powerOrReset(p,ep[p],false)) return false;
+    ++ons;
+    IOSleep(60);
+    guard();
+    return true;
+}
+
+static bool startPort(Port p) {
+    unsigned ons=0;
+    if (!powerOn(p,ons) || !bus.powerOrReset(p,ep[p],true)) return false;
+    // Observe a zero-length reset response, never treat it as an event.
+    bool ack=false;
+    unsigned n=0;
+    const uint64_t deadline=xhci_now_us()+650000;
+    for (; n<130 && xhci_now_us()<deadline && !bus.broken; ++n) {
+        if (n%20==0) guard();
+        bool active=false;
+        if (!bus.low(p,active)) break;
+        if (active) {
+            uint8_t buf[inputMax]={};
+            if (!bus.transfer(p,nullptr,0,buf,ep[p].size)) break;
+            if (!get16(buf)) { ack=true; break; }
+        }
+        IOSleep(5);
+    }
+    printf("Thena HID reset port=%u ack=%u waits=%u stage=%u irq=%x\n",
+        unsigned(p),unsigned(ack),n,unsigned(bus.stage),bus.last);
+    if (!ack) return false;
+
+    // Linux i2c-hid skips post-reset wake for ELAN. QTEC gets both
+    // post-reset wake and the extra ON after enumeration (RE_POWER_ON).
+    // These commands use only the HID command register checked above.
+    guard();
+    bool awake=p!=Keys || powerOn(p,ons);
+    bool fetched=awake && bus.readReport(p,reportBuffer);
+    ReportShape shape={};
+    bool matches=fetched && shape.check(p,reportBuffer,ep[p].reportLen);
+    bool ready=matches && (p!=Keys || powerOn(p,ons));
+    printf("Thena HID layout port=%u fetched=%u id1bits=%u id84bits=%u match=%u ons=%u ready=%u stage=%u irq=%x\n",
+        unsigned(p),unsigned(fetched),shape.id1,shape.id84,unsigned(matches),ons,unsigned(ready),
+        unsigned(bus.stage),bus.last);
+    return ready;
+}
+
 static void hardware() {
     const bool mapped=busIO.input();
     const bool opened=mapped && bus.open(busIO);
@@ -186,28 +260,7 @@ static void hardware() {
     }
     for (unsigned i=0; i<Ports && !bus.broken; ++i) {
         if (!(identified&(1u<<i))) continue;
-        Port p=Port(i);
-        guard();
-        if (!bus.powerOrReset(p,ep[i],false)) break;
-        IOSleep(5);
-        if (!bus.powerOrReset(p,ep[i],true)) break;
-        // RESET completion is an active-low indication and a zero length.
-        // Stale pending packets before the ack are discarded, never replayed.
-        unsigned n=0;
-        const uint64_t deadline=xhci_now_us()+650000;
-        for (; n<130 && xhci_now_us()<deadline && !bus.broken; ++n) {
-            if (n%20==0) guard();
-            bool active=false;
-            if (!bus.low(p,active)) break;
-            if (active) {
-                uint8_t buf[inputMax]={};
-                if (!bus.transfer(p,nullptr,0,buf,ep[i].size)) break;
-                if (!get16(buf)) { set(usable,load(usable)|(1u<<i)); break; }
-            }
-            IOSleep(5);
-        }
-        printf("Thena HID reset port=%u ack=%u waits=%u stage=%u irq=%x\n",
-            i,(load(usable)>>i)&1,n,unsigned(bus.stage),bus.last);
+        if (startPort(Port(i))) set(usable,load(usable)|(1u<<i));
     }
     if (bus.broken) set(usable,0);
     set(health,unsigned(bus.stage));
@@ -227,11 +280,25 @@ static void poll(Send send) {
         const Port p=Port(i);
         bool active=false;
         if (!bus.low(p,active)) break;
+        InputStats &s=inputStats[i];
+        if (shortCheck) ++s.polls;
         if (!active) { empty[i]=0; continue; }
+        if (shortCheck) ++s.low;
         uint8_t buf[inputMax]={};
         if (!bus.transfer(p,nullptr,0,buf,ep[i].size)) break;
+        if (shortCheck) ++s.reads;
         Output out={};
         auto frame=decode[i].convert(p,buf,ep[i].size,out);
+        if (shortCheck) {
+            if (frame==Invalid) ++s.bad;
+            else if (frame==ResetDone) ++s.reset;
+            else if (frame==NoEvent) {
+                if (get16(buf)==0xffff) ++s.idle;
+                else ++s.other;
+            } else if (activity(p,out) && ++s.active==1) {
+                printf("Thena INPUT %s ACTIVITY\n",i==Keys ? "KEYBOARD" : "TOUCHPAD");
+            }
+        }
         if (frame==Invalid || frame==ResetDone) {
             inc(drops);
             silence(i,send);
@@ -280,9 +347,13 @@ static void begin() {
     if (shortCheck) {
         // Polling and decoding only, never deliver input before IOHIDFamily.
         unsigned n=0;
+        guard();
+        printf("*** INPUT NOW - TAP SHIFT TWICE, THEN SLIDE ONE FINGER ON TOUCHPAD ***\n");
         while (xhci_now_us()<until && load(usable)) {
             if (!(n%10)) guard();
-            if (!(n%100)) { status("probe"); yoga_bootlog_critical(); }
+            if (n && !(n%100)) { status("probe"); yoga_bootlog_critical(); }
+            if (n==240 && (!inputStats[0].active || !inputStats[1].active))
+                printf("*** INPUT NOW - TAP SHIFT, SLIDE ONE FINGER ON TOUCHPAD ***\n");
             poll(nullptr);
             IOSleep(10);
             ++n;

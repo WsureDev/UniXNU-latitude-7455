@@ -31,9 +31,15 @@ static int32_t fakePsci(unsigned op,unsigned arg) {
 struct FakeHardware {
     Model q={};
     bool isSensor=false;
-    unsigned loops=0;
+    unsigned loops=0, padWaits=0, reads[Ports]={};
     bool sensors() { isSensor=true; return scenario!=2; }
-    bool input() { mappedInput=true; q.problem=scenario==6 ? 2 : (scenario==7 ? 8 : 0); return true; }
+    bool input() {
+        mappedInput=true;
+        q.board401=scenario>=33;
+        if (scenario==40) q.failLayout=3;
+        q.problem=scenario==6 ? 2 : (scenario==7 ? 8 : 0);
+        return true;
+    }
     void delay(unsigned us) { clockUs+=us; q.delay(us); }
     bool read(unsigned base,unsigned off,uint32_t &v) {
         if (isSensor) {
@@ -65,11 +71,23 @@ struct FakeHardware {
                 state=loops==1 ? 18:19;
                 if (loops==2 && base==tmBase(1) && off==0xa8) clockUs+=4000;
             }
+            if (scenario>=33) state=23;
+            if (scenario==47 && clockUs>=60000) state=7;
             Sensors fake{state};return fake.read(base,off,v);
         }
         assert(base!=0xb94000);
         if ((base==pin(67)||base==pin(3)) && off==4) {
             const unsigned mask=base==pin(67) ? 1u:2u;
+            if (scenario>=33) {
+                if (!(acks&mask)) { v=mask==2 && !padWaits++ ? 1u:0u;return true; }
+                unsigned p=mask==1 ? 0:1;
+                unsigned events=1;
+                if (scenario==33 || (scenario==34 && p==1) || (scenario==35 && p==0)) events=0;
+                if (scenario==43 && p==1) events=2;
+                if (scenario==44 || scenario==45) events=50;
+                v=reads[p]>=events ? 1u:0u;
+                return true;
+            }
             v=(scenario==8 || (scenario==12 && mask==2) || (frames&mask)) ? 1:0;
             return true;
         }
@@ -78,14 +96,41 @@ struct FakeHardware {
     bool write(unsigned base,unsigned off,uint32_t v) {
         assert(!isSensor);
         if (!q.write(base,off,v)) return false;
-        if (base==engine && off==0x600 && q.op==2 && q.n!=30) {
+        if (base==engine && off==0x700 && scenario>=33) {
+            Port p=q.selected==5 ? Keys : Pad;
+            if (v==0x08000024 && q.ons[p]>1) {
+                assert(p==Keys && (acks&1) && q.ons[p]==2+q.layouts[p]);
+                if ((scenario==41 && q.ons[p]==2) || (scenario==42 && q.ons[p]==3)) return false;
+            }
+            if (v==0x01000024) assert(q.ons[p]==1 && !q.layouts[p]);
+            if (v==0x21) assert((acks&(1u<<p)) && q.resets[p]==1 && q.ons[p]==(p==Keys?2u:1u));
+        }
+        if (base==engine && off==0x600 && q.op==2 && q.n>inputMax) {
+            if (scenario==39 || (scenario==48 && q.selected==0x2c)) q.data[11]=7;
+        }
+        if (base==engine && off==0x600 && q.op==2 && q.n!=30 && q.n<=inputMax) {
             const unsigned mask=q.selected==5 ? 1u:2u;
             memset(q.data,0,sizeof q.data);
             if (!(acks&mask)) acks|=mask;
             else {
                 frames|=mask;
                 put16(q.data,11);q.data[2]=1;
-                if (mask==1) q.data[5]=7;
+                unsigned p=mask==1 ? 0:1;
+                ++reads[p];
+                assert(q.layouts[p]==1 && q.ons[p]==(p==0 ? 3u:1u));
+                if (scenario==36) return true; // releases and no motion
+                if (scenario==37) {
+                    if (p==0) { put16(q.data,5);q.data[2]=2; }
+                    else { put16(q.data,14);q.data[2]=0x5c; }
+                } else if (scenario==38) put16(q.data,0);
+                else if (scenario==44) put16(q.data,0xffff);
+                else if (scenario==45) put16(q.data,1);
+                else if (scenario==46) q.problem=9;
+                else if (p==0 && scenario>=33) q.data[3]=2; // Shift
+                else if (p==1 && scenario==43) {
+                    put16(q.data,31);q.data[2]=0x54;q.data[3]=16;q.data[6]=3;
+                    put16(q.data+7,100+reads[p]);put16(q.data+9,200);
+                } else if (mask==1) q.data[5]=7;
                 else q.data[4]=3;
             }
         }
@@ -123,6 +168,10 @@ int main(int argc,char **argv) {
             case 9:phase=shortCheck?"complete":"no-monitor";break;
             case 10:case 19:case 31:phase="sensor-loss";break;
             case 13:phase="log-unavailable";break;
+            case 33:case 34:case 35:case 36:case 37:case 43:case 48:phase="complete";break;
+            case 38:case 44:case 45:case 46:phase="stopped";break;
+            case 39:case 40:case 41:case 42:phase="no-input";break;
+            case 47:phase="hot";break;
             default:assert(false);
         }
         assert(trace.find(string("Thena ")+phase+" ")!=string::npos);
@@ -140,13 +189,48 @@ int main(int argc,char **argv) {
             assert(trace.find("window_us=5000 expired=1")!=string::npos);
         }
         if ((scenario>=1 && scenario<=5 && scenario!=4) || scenario==13 || scenario==14 ||
-            (scenario>=16 && scenario!=18 && scenario!=24 && scenario!=25))
+            (scenario>=16 && scenario<=32 && scenario!=18 && scenario!=24 && scenario!=25))
             assert(!mappedInput && !busIO.q.sends && !busIO.q.writes);
         if (shortCheck) assert(!armed && !dell_input_mask() && !load(delivered[0]));
         if (scenario==0 || scenario==4 || scenario==12 || scenario==15 ||
             scenario==18 || scenario==24 || scenario==25) {
             assert(syncs>=3 && clockUs>=uint64_t(runSeconds)*1000000);
             assert(load(reported[0])==1 && load(reported[1])==unsigned(scenario!=12));
+        }
+        if (scenario>=33) {
+            auto &q=busIO.q;
+            auto &k=inputStats[0], &p=inputStats[1];
+            assert(shortCheck && !q.clock && bus.added==0 && bus.rxDepth==32);
+            if (scenario<=38 || scenario==43 || (scenario>=44 && scenario<=46)) {
+                assert(acks==3 && busIO.padWaits==2);
+                assert(q.ons[0]==3 && q.ons[1]==1 && q.layouts[0]==1 && q.layouts[1]==1);
+                assert(trace.find("Thena Input port=0 polls=")!=string::npos);
+                assert(trace.find("Thena Input port=1 polls=")!=string::npos);
+            }
+            if (scenario==33) {
+                assert(bus.done==12 && !bus.errors && k.polls>500 && k.polls==p.polls);
+                assert(!k.low && !p.low && !k.reads && !p.reads && !k.active && !p.active);
+                assert(!reported[0] && !reported[1] && !drops);
+            }
+            if (scenario==34 || scenario==35 || scenario==43) {
+                assert(k.active==unsigned(scenario!=35) && p.active==unsigned(scenario!=34));
+                assert(k.reads==k.active && p.reads==(scenario==43?2u:p.active));
+                assert(k.low==k.reads && p.low==p.reads && !drops);
+            }
+            if (scenario==36) assert(reported[0]==1 && reported[1]==1 && !k.active && !p.active);
+            if (scenario==37) assert(k.other==1 && p.other==1 && !reported[0] && !reported[1]);
+            if (scenario==38) assert(k.reset==1 && p.reset==1 && drops==2 && !load(usable));
+            if (scenario==39) assert(!load(usable) && q.ons[0]==2 && q.layouts[1]==1 && !k.polls);
+            if (scenario==40) assert(bus.broken && bus.stage==Short && !q.ons[1] && !k.polls);
+            if (scenario==41 || scenario==42) {
+                assert(bus.broken && bus.stage==Fault && q.layouts[0]==unsigned(scenario==42));
+                assert(!q.ons[1] && !k.polls);
+            }
+            if (scenario==44) assert(k.idle==32 && p.idle==32 && !load(usable) && !drops);
+            if (scenario==45) assert(k.bad==3 && p.bad==3 && !load(usable) && drops==6);
+            if (scenario==46) assert(k.low==1 && !k.reads && !p.polls && bus.broken && bus.stage==BusError);
+            if (scenario==47) assert(q.ons[0]==1 && !q.resets[0] && !q.ons[1] && !k.polls);
+            if (scenario==48) assert(load(usable)==1 && k.active==1 && !p.polls && !p.active);
         }
         printf("PASS %s case %u stop=%s elapsed_ms=%llu\n",shortCheck?"short":"hid",scenario,phase,
                static_cast<unsigned long long>(clockUs/1000));

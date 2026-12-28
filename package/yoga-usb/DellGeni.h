@@ -26,6 +26,7 @@ template<class Io> struct Bus {
     uint32_t inheritedMask, added, m, s, core, twice, disabled, sel, txLevel, rxLevel;
     static constexpr uint32_t cancelCmd=1u<<2, abortCmd=1u<<1; // bit 0 disables the master
     unsigned done, errors, checkedReg[Ports], checkedSize[Ports];
+    unsigned reportReg[Ports];
     static constexpr uint32_t active = 0x1001, irqErrors = 0x33007e3e;
     static constexpr uint32_t cmd = 0x600, irq = 0x610, clear = 0x618, count = 0x804;
     bool fail(Stage s) { stage = s; broken = true; return false; }
@@ -115,10 +116,20 @@ template<class Io> struct Bus {
     // Combined descriptor read, 4-byte HID command or an unaddressed
     // input read. The caller cannot ask this transport to scan an address.
     bool transfer(Port p, const uint8_t *tx, unsigned send, uint8_t *dst, unsigned n) {
-        if (!io || broken || (stage!=Available && stage!=Complete) || p>=Ports ||
-            (send && !tx) || (n && !dst) || n>inputMax ||
+        if (p>=Ports || (send && !tx) || (n && !dst) || n>inputMax ||
             !((!send && n>=2 && checkedSize[p]==n) || (send==2 && n==30 && get16(tx)==0x20) ||
               (send==4 && !n && checkedReg[p] && get16(tx)==checkedReg[p] && tx[2]==0 && (tx[3]==8 || tx[3]==1)))) return false;
+        return exchange(p,tx,send,dst,n);
+    }
+    bool readReport(Port p, uint8_t (&dst)[reportMax]) {
+        if (p>=Ports || !checkedSize[p] || !reportReg[p]) return false;
+        const uint8_t reg[2]={uint8_t(reportReg[p]),uint8_t(reportReg[p]>>8)};
+        return exchange(p,reg,2,dst,reportBytes(p));
+    }
+
+private:
+    bool exchange(Port p,const uint8_t *tx,unsigned send,uint8_t *dst,unsigned n) {
+        if (!io || broken || (stage!=Available && stage!=Complete)) return false;
         const uint32_t a = uint32_t(address(p))<<9;
         if (!rd(0x40,state)) return false;
         // We have not submitted a command. Never cancel another owner's work.
@@ -149,7 +160,10 @@ template<class Io> struct Bus {
             stage=Rx;
             if (!wr(0x270,n) || !wr(cmd,(2u<<27)|a)) return false;
             unsigned used=0;
-            for (unsigned poll=0; poll<800; ++poll) {
+            // The 676-byte report descriptor takes about 15.3 ms at
+            // 400 kHz and spans several FIFO fills. Drain it as it arrives.
+            const unsigned budget=n>inputMax ? 4000 : 800;
+            for (unsigned poll=0; poll<budget; ++poll) {
                 if (!rd(irq,last)) return false;
                 if (last && !wr(clear,last)) return false;
                 if (last & irqErrors) return stop(BusError);
@@ -178,15 +192,17 @@ template<class Io> struct Bus {
         ++done;
         return true;
     }
+public:
     bool identify(Port p, Endpoint &ep) {
         uint8_t id[30]={};
         const uint8_t reg[2]={0x20,0};
         ep={};
         if (p>=Ports) return false;
-        checkedSize[p]=checkedReg[p]=0;
+        checkedSize[p]=checkedReg[p]=reportReg[p]=0;
         if (!transfer(p,reg,2,id,sizeof id) || !ep.accept(p,id,sizeof id)) return false;
         checkedReg[p]=ep.command;
         checkedSize[p]=ep.size;
+        reportReg[p]=ep.reportReg;
         return true;
     }
     bool powerOrReset(Port p, const Endpoint &ep, bool reset) {

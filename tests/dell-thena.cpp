@@ -4,13 +4,26 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 using namespace Thena;
 
 static void put16(uint8_t *p,unsigned v) { p[0]=uint8_t(v); p[1]=uint8_t(v>>8); }
 static void desc(uint8_t *b,Port p) {
-    put16(b,30); put16(b+2,256); put16(b+4,240); put16(b+6,0x21);
+    put16(b,30); put16(b+2,256); put16(b+4,reportBytes(p)); put16(b+6,0x21);
     put16(b+8,0x22); put16(b+10,p==Keys?11:31); put16(b+16,0x24);
     put16(b+20,p==Keys?0x6243:0x4f3); put16(b+22,p==Keys?0:0x32fb);
+}
+// Synthetic short items of the measured lengths, never device bytes.
+static void reportFixture(uint8_t *d, Port p) {
+    const uint8_t top[]={0x05,1,0x09,2,0xa1,1,0x85,1,0x75,8,0x95,8,0x81,2};
+    const uint8_t pad[]={0xa4,0x85,84,0x95,28,0x81,2,0xb4};
+    unsigned pos=sizeof top;
+    memcpy(d,top,pos);
+    if (p==Pad) { memcpy(d+pos,pad,sizeof pad); pos+=sizeof pad; }
+    d[pos++]=0x0a;d[pos++]=1;d[pos++]=0;
+    while (pos+1<reportBytes(p)) { d[pos++]=0x09;d[pos++]=1; }
+    assert(pos+1==reportBytes(p));
+    d[pos]=0xc0;
 }
 struct Sensors {
     unsigned condition=0;
@@ -41,6 +54,11 @@ struct Sensors {
                 // Snapshot 390 supplied only bank maxima and one final hole.
                 // These per-point words and subsequent recovery are synthetic.
                 const uint32_t maxima[]={405,417,436,396};
+                if (condition==23) { // snapshot 401, synthetic per-point values
+                    const uint32_t groups[]={445,458,471,428};
+                    v=(1u<<21)|groups[(addr-tmBase(0))/4096];
+                    return true;
+                }
                 v=(1u<<21)|maxima[(addr-tmBase(0))/4096];
                 if (addr==tmBase(1) && off==0xa8) {
                     if (condition==18) v=417; // valid bit clear
@@ -113,11 +131,21 @@ struct Model {
     unsigned problem=0, op=0, selected=0, n=0, pop=0, writes=0, sends=0, polls=0, clock=0;
     unsigned cancels=0, aborts=0;
     bool fed=false, configured=false;
-    uint8_t data[inputMax]={};
-    void delay(unsigned us) { assert(us<=50); assert(++polls<1500); }
+    bool board401=false, alias=false;
+    unsigned failLayout=0, ons[2]={}, resets[2]={}, layouts[2]={};
+    uint8_t data[reportMax]={};
+    void delay(unsigned us) { assert(us<=50); assert(++polls<5000); }
     bool read(uint32_t a,unsigned r,uint32_t &v) {
         v=0;
         if (problem==1) return false;
+        if (board401) {
+            if (a>=tlmm && !r) { v=a==pin(67)?0x83:(a==pin(3)?1:0x1c7);return true; }
+            if (a==votes) {v=0x8102afd0;return true;}
+            if (a==functional) {v=r==0x14?0x100001:0x4000;return true;}
+            if (a==engine && r==0x68) {v=0x303;return true;}
+            if (a==engine && r==0xe28) {v=32u<<16;return true;}
+            if (a==engine && r==0x278) {v=0x702818;return true;}
+        }
         if (a>=tlmm) {
             if (r==0 && (a==pin(0)||a==pin(1))) v=problem==2?0:4;
             return true;
@@ -138,9 +166,16 @@ struct Model {
                 if (problem==8 || problem>=13) v=0;
                 else if (problem==9) v=0x401;
                 else if (op==1 && !fed) v=1u<<30;
-                else v=1;
+                else if (op==2 && n>inputMax && failLayout==1) v=0x401;
+                else if (op==2 && n>inputMax && failLayout==2) v=0;
+                else if (op==2 && n>inputMax && n-pop>32 && failLayout!=3) v=1u<<26;
+                else v=board401?0x8000081:1;
                 break;
             case 0x804:
+                if (op==2 && n>inputMax) {
+                    v=failLayout==2 ? 0u : failLayout==4 ? 65u : n-pop>32 ? 8u : (n-pop+3)/4;
+                    break;
+                }
                 if (op==2) v=problem==10 ? 0x1ffffff : (problem==11 ? 0 : (n+3)/4);
                 break;
             case 0x780:
@@ -163,12 +198,24 @@ struct Model {
         if (r==0x600) {
             op=v>>27; selected=(v>>9)&0x7f;fed=false;
             assert(selected==5 || selected==0x2c);
-            if (op==2) {pop=0; if (n==30) desc(data,selected==5?Keys:Pad);}
+            if (op==2) {
+                pop=0;
+                Port p=selected==5?Keys:Pad;
+                if (n==30) { desc(data,p); if (alias) put16(data+6,0x24); }
+                else if (n>inputMax) {
+                    assert(n==reportBytes(p));
+                    reportFixture(data,p);
+                    ++layouts[p];
+                }
+            }
             ++sends;
         }
         if (r==0x700) {
             assert(op==1);
-            assert(v==0x20 || v==0x08000024 || v==0x01000024);
+            assert(v==0x20 || v==0x21 || v==0x08000024 || v==0x01000024);
+            Port p=selected==5?Keys:Pad;
+            if (v==0x08000024) ++ons[p];
+            if (v==0x01000024) ++resets[p];
             fed=true;
         }
         return problem!=12;
@@ -204,6 +251,49 @@ static void transfer() {
         assert(!bus.transfer(Keys,b,2,b,30));
         assert(!bus.transfer(Pad,b,4,nullptr,0));
         assert(m.sends==7);
+    }
+}
+
+static void layoutTests() {
+    uint8_t report[reportMax]={};
+    for (unsigned i=0; i<Ports; ++i) {
+        Port p=Port(i);
+        unsigned len=reportBytes(p);
+        Model m={}; Bus<Model> link={}; Endpoint e={};
+        assert(link.open(m) && !link.readReport(p,report));
+        assert(link.identify(p,e) && !link.readReport(Ports,report));
+        const uint8_t tx[]={0x21,0};
+        assert(!link.transfer(p,tx,2,report,len));
+        assert(!link.transfer(p,nullptr,0,report,len));
+        assert(link.readReport(p,report) && m.pop==len);
+        ReportShape s={};
+        assert(s.check(p,report,len) && s.id1==64 && s.id84==(p==Pad?224u:0u));
+        for (unsigned n=0;n<len;++n) assert(!s.check(p,report,n));
+        for (unsigned bad : {0xfeu,0xb4u,0xa4u,0x85u,0x07u}) {
+            report[len-1]=uint8_t(bad);
+            assert(!s.check(p,report,len));
+        }
+        report[len-1]=0xc0;
+        report[11]=255;assert(!s.check(p,report,len));
+        report[11]=0;assert(!s.check(p,report,len));
+        report[11]=3;assert(s.check(p,report,len)==(p==Pad));
+        report[11]=8;report[7]=0;assert(!s.check(p,report,len));
+        memset(report,0xa4,len);assert(!s.check(p,report,len));
+        uint8_t d[30]={};
+        for (unsigned reg : {0u,0x20u,0x22u,0x24u,0xffffu}) {
+            desc(d,p);put16(d+6,reg);assert(!e.accept(p,d,sizeof d) && !e.reportReg);
+        }
+        desc(d,p);put16(d+4,len+1);assert(!e.accept(p,d,sizeof d));
+        m.alias=true;
+        assert(!link.identify(p,e) && !link.readReport(p,report));
+        for (unsigned fail=1; fail<=4; ++fail) {
+            Model f={}; f.failLayout=fail;
+            Bus<Model> bad={};
+            assert(bad.open(f) && bad.identify(p,e));
+            assert(!bad.readReport(p,report) && bad.broken && bad.errors==1);
+            unsigned sent=f.sends;
+            assert(!bad.readReport(p,report) && f.sends==sent);
+        }
     }
 }
 
@@ -245,7 +335,7 @@ static void packets() {
     }
 }
 int runThenaUnitTests() {
-    sensors(); transfer(); packets();
+    sensors(); transfer(); layoutTests(); packets();
     puts("PASS Thena sensor coverage, GENI bounds, HID descriptors and packets");
     return 0;
 }
