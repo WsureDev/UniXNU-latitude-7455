@@ -258,9 +258,11 @@ int main(int argc,char **argv) {
                 assert(dell_root_interval_us()==expected);
             }
             set(latest,oldLatest);set(recent2,prior);
-            for(unsigned ms : {27999u,28000u,34617u,45999u,46000u,53999u,54000u,73999u,74000u}) {
+            for(unsigned ms : {27999u,28000u,34617u,45999u,46000u,53999u,54000u,73999u,74000u,
+                               107999u,108000u,113177u,119999u,120000u}) {
                 clockUs=uint64_t(ms)*1000;
-                assert(dell_snapshot_burst()==((ms>=28000 && ms<46000)||(ms>=54000 && ms<74000)));
+                assert(dell_snapshot_burst()==((ms>=28000 && ms<46000)||(ms>=54000 && ms<74000)||
+                                               (ms>=108000 && ms<120000)));
             }
             clockUs=34417000;
             guard();

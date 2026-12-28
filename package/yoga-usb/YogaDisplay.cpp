@@ -45,7 +45,9 @@ extern void dell_hid_start(void);
 extern void dell_gop_copy(void);
 extern void dell_bootlog_row(const char *,unsigned);
 void dell_frame_source(bool,bool);
-void dell_frame_sync(bool);
+void dell_frame_sync(bool,unsigned);
+void dell_frame_poll(unsigned,uint64_t,unsigned);
+void dell_frame_work(uint64_t,uint64_t);
 void dell_display_status(void);
 void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 IOService *native_legacy_display_allocate(void);
@@ -206,7 +208,43 @@ void native_legacy_surface_rejected(uint64_t w, uint64_t h, uint32_t fmt, uint32
               w, h, fmt, planes, stride, allocation, bytes);
 }
 void dell_frame_source(bool xr10,bool half) { count(xr10 ? xrMaps : (half ? halfMaps : bgraMaps)); }
-void dell_frame_sync(bool complete) { count(complete ? synchronizedFrames : deferred); }
+// Count only intervals between consecutive probes of the same queue head.
+// They include the work-loop delay. No GPU, input or thermal registers are
+// read here and the boot log worker never waits for the renderer.
+static unsigned busyPolls,pendingPolls,otherPolls,maxDepth,maxWaitUs;
+static uint64_t lockUs,gpuUs,otherUs,waitedUs,mappedUs,copiedUs;
+static void addTime(uint64_t &total,uint64_t delta) {
+    __atomic_fetch_add(&total,delta,__ATOMIC_RELAXED);
+}
+static unsigned long long readTime(const uint64_t &total) {
+    return (unsigned long long)__atomic_load_n(&total,__ATOMIC_RELAXED);
+}
+void dell_frame_poll(unsigned reason,uint64_t us,unsigned depth) {
+    if(reason==1) {count(busyPolls);addTime(lockUs,us);}
+    else if(reason==2) {
+        count(pendingPolls);addTime(gpuUs,us);
+        if(depth>sample(maxDepth))__atomic_store_n(&maxDepth,depth,__ATOMIC_RELAXED);
+    } else {count(otherPolls);addTime(otherUs,us);}
+}
+void dell_frame_sync(bool complete,unsigned waited) {
+    count(complete ? synchronizedFrames : deferred);
+    if(!complete)return;
+    addTime(waitedUs,waited);
+    if(waited>sample(maxWaitUs))__atomic_store_n(&maxWaitUs,waited,__ATOMIC_RELAXED);
+}
+void dell_frame_work(uint64_t mapUs,uint64_t copyUs) {
+    addTime(mappedUs,mapUs);addTime(copiedUs,copyUs);
+}
+static void renderStatus() {
+    if(!sample(synchronizedFrames) && !sample(deferred))return;
+    char text[352];
+    const int n=snprintf(text,sizeof text,
+        "\nThena render busy=%u pending=%u other=%u depth=%u lock_us=%llu gpu_us=%llu other_us=%llu wait_us=%llu max_us=%u map_us=%llu copy_us=%llu retired=%u\n",
+        sample(busyPolls),sample(pendingPolls),sample(otherPolls),sample(maxDepth),
+        readTime(lockUs),readTime(gpuUs),readTime(otherUs),readTime(waitedUs),sample(maxWaitUs),
+        readTime(mappedUs),readTime(copiedUs),sample(retired));
+    if(n>0 && n<int(sizeof text))dell_bootlog_row(text,unsigned(n));
+}
 void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
     const uint64_t visible=uint64_t(panel.v_width)*panel.v_height*4;
     if(!bytes) count(unchanged);
@@ -218,6 +256,7 @@ void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
 // Console handoff can suppress IOLog at the first validated swap. Emit one
 // numeric row per normal log tick. A blank transfer is not a UI surface.
 void dell_display_status(void) {
+    renderStatus();
     char text[320];
     const int n=snprintf(text,sizeof text,
         "\nThena video full=%u partial=%u same=%u blank=%u bgra=%u xr10=%u half=%u ready=%u waits=%u bytes=%llu max_ticks=%u faults=%u\n",

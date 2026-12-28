@@ -1,31 +1,37 @@
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -10,7 +10,8 @@
- #include "NativeLatchSchedule.h"
+@@ -11,6 +11,7 @@
  #include "NativeScanReturn.h"
  #include "NativeSnapshotPin.h"
--#include "NativeTimedPresent.h"
-+#include "NativeTimedPresent.h"
+ #include "NativeTimedPresent.h"
 +#include "DellFrame.h"
  #include <IOKit/IOLib.h>
  #include <IOKit/IOMemoryDescriptor.h>
  #include <IOKit/IOWorkLoop.h>
-@@ -445,7 +446,8 @@
- class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+@@ -446,6 +447,8 @@
      OSDeclareDefaultStructors(NativeLegacyDisplay)
      IOMemoryMap *bootMapping=nullptr;
--    void *shadow=nullptr;uint64_t shadowBytes=0;bool shadowValid=false;
-+    void *shadow=nullptr;uint64_t shadowBytes=0;bool shadowValid=false;
+     void *shadow=nullptr;uint64_t shadowBytes=0;bool shadowValid=false;
++    bool dellWasXr10=false;
 +    unsigned dellPowerEpoch=1,dellPaintEpoch=0;
      bool primary=false;
      bool logicalPM=false;
      bool transferred=false;
-@@ -719,7 +721,18 @@
- #endif
+@@ -665,6 +668,10 @@
+     uint32_t fenceTarget=0;
+     uint64_t fenceSince=0;
+     bool fenceCaptured=false,fenceSlow=false;
++    // Timer intervals follow the outcome of the last query for this head.
++    // Do not charge time since a cancelled, completed or replaced request.
++    uint64_t dellPollAt=0;
++    unsigned dellReason=0,dellDepth=0;
+     bool gopSurfaceFence=false,gopDirectPipeline=false,gopFenceIrq=false,gopTimedPresent=false,timedKickDeferred=false;
+     bool e1HaveSurf=false,fenceWatchArmed=false;
+     uint32_t e1SurfTarget[2]={0,0},e1SurfEpoch=0;
+@@ -720,6 +727,17 @@
      }
      void startDirect() {
--        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
-+        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
 +        // Dell keeps firmware scanout. Reuse the display's own gated fence
 +        // retry and cancellation paths without starting any direct DPU path.
 +        if(primary && mode<2) {
@@ -40,7 +46,43 @@
          if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
          IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
          mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
-@@ -1366,7 +1379,11 @@
+@@ -881,6 +899,7 @@
+         if(fenceFor!=request) {
+             disarmFenceWatch();
+             fenceFor=request;fenceTarget=0;fenceSince=0;fenceCaptured=false;fenceSlow=false;
++            dellReason=0;dellPollAt=0;dellDepth=0;
+             e1HaveSurf=false;e1SurfTarget[0]=e1SurfTarget[1]=0;e1SurfEpoch=0;
+             e1StartUs=e1SurfReadyUs=e1GlobalReadyUs=0;e1Flags=0;
+         }
+@@ -936,6 +955,13 @@
+             if(globalDone && !e1GlobalReadyUs)e1GlobalReadyUs=now;
+         }
+         const bool ready=(gopSurfaceFence && e1HaveSurf)?surfDone:globalDone;
++        if(!directOn) {
++            const uint64_t t=nowUs();
++            if(dellReason && t>=dellPollAt)dell_frame_poll(dellReason,t-dellPollAt,dellDepth);
++            dellPollAt=t;
++            dellReason=ready ? 0u : known ? 2u : detail[2]==1 ? 1u : 3u;
++            dellDepth=(known && !globalDone && int32_t(fenceTarget-retired)>0) ? fenceTarget-retired : 0;
++        }
+         if(ready) {
+             disarmFenceWatch();
+             if(fenceTimer)fenceTimer->cancelTimeout();
+@@ -1000,7 +1026,12 @@
+             native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
+             fenceTimer->setTimeoutUS(12000);
+         } else {
+-            fenceTimer->setTimeoutUS(200);
++            // Keep sub-ms probes for short swaps. A long wait must not
++            // revalidate the same head thousands of times per second.
++            // Only the timer changes. The same frozen target must retire.
++            const unsigned delay=directOn || ns<1000000 ? 200 :
++                ns<5000000 ? 500 : ns<20000000 ? 1250 : 2000;
++            fenceTimer->setTimeoutUS(delay);
+         }
+         return false;
+     }
+@@ -1366,7 +1397,11 @@
          };
          if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
      }
@@ -53,21 +95,18 @@
      void stop(IOService *provider) override {
          stopVsync();
          transferred=false;for(unsigned i=0;i<8;++i){validated[i]=nullptr;validatedAt[i]=0;validatedAtMach[i]=0;traceRequestIds[i]=0;}
-@@ -1476,7 +1493,8 @@
-     }
+@@ -1477,6 +1512,7 @@
      IOReturn setPowerState(unsigned long ordinal,IOService *device) override {
          if(!logicalPM)return IOMobileFramebufferLegacy::setPowerState(ordinal,device);
--        if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
-+        if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
+         if(ordinal>1 || !bootMapping){native_legacy_pm_observed(3,kIOReturnUnsupported,ordinal);return kIOReturnUnsupported;}
 +        __atomic_add_fetch(&dellPowerEpoch,1u,__ATOMIC_RELEASE);
          native_legacy_pm_observed(3,kIOReturnSuccess,ordinal);
          IOReturn status=IOMobileFramebufferLegacy::setPowerState(ordinal,device);
          native_legacy_pm_observed(4,status,ordinal);return status;
-@@ -1596,7 +1614,17 @@
+@@ -1596,6 +1632,16 @@
          if(!gpuBypass) {
              if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
          }
--        noteSurface(surface,memory);
 +        // A scheduled swap can precede GPU completion. Defer before the
 +        // first CPU read. A busy query keeps the same validated queue head.
 +        if(!directOn && !gpuBypass && dellPanelSize(width,height)) {
@@ -75,19 +114,25 @@
 +                native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
 +            }
 +            const bool complete=gpuWrote(request);
-+            dell_frame_sync(complete);
++            dell_frame_sync(complete,complete?lastFenceWaitUs:0);
 +            if(!complete)return;
 +        }
-+        noteSurface(surface,memory);
+         noteSurface(surface,memory);
          const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
          const bool half=nativeHalf(format,planes);
-         if(half) {
-@@ -1677,7 +1705,38 @@
+@@ -1673,11 +1719,48 @@
+         }
+         // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
+         // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
++        const uint64_t dellMapStart=nowUs();
+         IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
          if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {
              OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
          }
 -        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
-+        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        const uint64_t flushBytes=dellCacheExtent(width,height,sourceStride,allocation,source->getLength(),xr10 && !directOn);
++        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)flushBytes,false);
++        const uint64_t dellMapped=nowUs();
 +        dell_frame_source(xr10,half);
 +        if(!directOn && !half && dellPanelSize(width,height)) {
 +            if(!shadow && !shadowBytes) {
@@ -100,16 +145,19 @@
 +                    OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
 +                }
 +                const unsigned generation=__atomic_load_n(&dellPowerEpoch,__ATOMIC_ACQUIRE);
++                const bool reuse=dellCanReuse(shadowValid,dellPaintEpoch,generation,dellWasXr10,xr10);
++                const uint64_t copyUs=nowUs();
 +                uint64_t begin;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(begin));
 +                const uint64_t writes=dellCopyChanged(
 +                    reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),bootMapping->getLength(),video.v_rowBytes,
 +                    reinterpret_cast<const void *>(source->getVirtualAddress()),allocation,sourceStride,width,height,
-+                    shadow,shadowBytes,shadowValid && generation==dellPaintEpoch,xr10);
++                    shadow,shadowBytes,reuse,xr10);
 +                if(writes!=UINT64_MAX) {
 +                    __asm__ volatile("dsb sy" ::: "memory");
 +                    uint64_t end;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(end));
 +                    native_legacy_copy_timing_observed(end-begin,writes);
-+                    dellPaintEpoch=generation;shadowValid=true;
++                    dell_frame_work(dellMapped-dellMapStart,nowUs()-copyUs);
++                    dellWasXr10=xr10;dellPaintEpoch=generation;shadowValid=true;
 +                    OSSafeReleaseNULL(source);transferred=true;
 +                    countFormat(xr10?9:8);obsPath(xr10?5:4);
 +                    native_legacy_transfer_observed(kIOReturnSuccess,request,length);
@@ -122,12 +170,10 @@
          if(half) {
              if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
              uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
-@@ -1803,7 +1862,8 @@
-     // request (finishGpuSwap), a request the family cancelled is no longer its queue's head, so nothing completes twice and the next
+@@ -1804,6 +1887,7 @@
      // frame is not held behind the cancelled one. The family only logs the result; the slot used to be a guard that panicked.
      bool cancelSwapsAfterTimeout() override {
--        native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
-+        native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
+         native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
 +        shadowValid=false;
          disarmFenceWatch();
          if(fenceTimer)fenceTimer->cancelTimeout();

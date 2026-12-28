@@ -12,14 +12,25 @@
 using std::string;
 using std::vector;
 static void paint(uint32_t width,uint32_t height,bool xr) {
+    const uint64_t rgb=uint64_t(width)*4*height,alloc=rgb+rgb/4,mem=alloc+16384;
+    assert(dellCacheExtent(width,height,width*4,alloc,mem,true)==(dellPanelSize(width,height)?rgb:mem));
+    assert(dellCacheExtent(width,height,width*4,alloc,mem,false)==mem);
+    assert(dellCacheExtent(width,height,width*4+4,alloc,mem,true)==mem);
+    assert(dellCacheExtent(width,height,width*4,rgb-1,mem,true)==mem);
+    assert(dellCacheExtent(width,height,width*4,mem+1,mem,true)==mem);
+    assert(dellCacheExtent(width,height-1,width*4,alloc,mem,true)==mem);
+    assert(!dellCanReuse(true,3,4,xr,xr) && !dellCanReuse(true,3,3,xr,!xr));
     const size_t stride=width+16;
     const uint32_t guard=0x71561234u, mark=0xff3388ccu;
     const size_t visible=uint64_t(width)*height*4, bytes=4*stride*height;
     vector<uint32_t> in(stride*height+1,0),out(stride*height+2,guard);
     vector<uint32_t> shadow(visible/4+2,guard),expected(out);
+    bool prior=xr;
     const auto draw=[&](bool valid,bool mode) {
+        const bool reuse=dellCanReuse(valid,3,3,prior,mode);
+        prior=mode;
         return dellCopyChanged(out.data()+1,bytes,stride*4,in.data(),bytes,stride*4,width,height,
-                               shadow.data()+1,visible,valid,mode);
+                               shadow.data()+1,visible,reuse,mode);
     };
     const auto reference=[&](bool mode) {
         if(mode)assert(yogaCopyXr10Rows(expected.data()+1,bytes,stride*4,in.data(),bytes,stride*4,width,height));
@@ -41,7 +52,19 @@ static void paint(uint32_t width,uint32_t height,bool xr) {
     cursor(17,1,0x00112233u);cursor(width-32,height-32,mark);
     const uint64_t moved=draw(true,xr);assert(moved==8192);reference(xr);
     assert(!draw(true,xr));
-    if(xr) {in[0]^=0xc0000000u;assert(!draw(true,true));}
+    // Check all 32 bit positions at every index in a tile. In XR10 the
+    // top pair and low pair of each channel must never touch the GOP.
+    for(unsigned bit=0;bit<32;++bit) {
+        const uint32_t toggle=uint32_t(1)<<bit;
+        const bool visibleBit=!xr || (bit<30 && bit%10>=2);
+        for(unsigned x=0;x<16;++x)in[x]^=toggle;
+        assert(draw(true,xr)==(visibleBit?64u:0u));
+        reference(xr);
+    }
+    assert(draw(true,!xr)==visible);
+    reference(!xr);
+    assert(draw(true,xr)==visible);
+    reference(xr);
     // Random sparse edits and format transitions, including first/last pixels.
     uint32_t r=17;
     for(unsigned iteration=0;iteration<7;++iteration){
@@ -51,7 +74,8 @@ static void paint(uint32_t width,uint32_t height,bool xr) {
         }
         in[0]=r;in[(height-1)*stride+width-1]=~r;
         const bool mode=iteration<3?xr:!xr;
-        assert(draw(true,mode)<=visible);reference(mode);
+        const uint64_t n=draw(true,mode);
+        assert(n<=visible && (iteration!=3 || n==visible));reference(mode);
     }
     const auto reject=[&](size_t d,size_t s,size_t old,unsigned w,void *back) {
         assert(dellCopyChanged(out.data()+1,d,stride*4,in.data(),s,stride*4,w,height,

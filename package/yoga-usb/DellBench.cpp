@@ -532,13 +532,13 @@ extern "C" unsigned dell_root_interval_us(void) {
     if (dc>=580) return 250;
     return 125;
 }
-// Keep the original two-second worker outside the two intervals in which
+// Keep the original two-second worker outside the three intervals in which
 // desktop runs ended. Never collect extra samples on the monitor thread.
 extern "C" bool dell_snapshot_burst(void);
 extern "C" bool dell_snapshot_burst(void) {
     if(Thena::shortCheck || !Thena::load(Thena::monitoring) || Thena::load(Thena::stopping)) return false;
     const unsigned ms=Thena::relativeMillis(xhci_now_us());
-    return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000);
+    return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000) || (ms>=108000 && ms<120000);
 }
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_start(void) { Thena::begin(); }
