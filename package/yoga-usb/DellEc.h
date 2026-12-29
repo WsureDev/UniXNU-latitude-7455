@@ -3,44 +3,111 @@
 #include "DellGeni.h"
 
 namespace Thena {
-// Experimental/Unconfirmed selector 0. RX is three opaque bytes, not verified FAN1 RPM.
-// SE5 is separate from the SE0 HID engine. No GPIO, vote, timing, IRQ-enable,
-// watermark, DMA, reset, packing or fan-control writes. Never scan other targets.
+// Dell EC I2C6 on QUP0 SE5 (0x00b94000, slave 0x3b), isolated from SE0 HID.
+// DSDT STMP (0x354db) writes {0xFB, 0x20, id, 0x02, lo, hi} to RB20; only
+// real TSENS SoC Tj (channel 0x01, clamped 20.0..105.0 C) is ever sent.
+// DSDT RFAN (0x35583) writes {0xFB, 0x22, 0x00} with repeated-start 3-byte
+// read on RB22 and decodes uint16_t((rx[2] << 8) | rx[1]), 0xFFFF sentinel.
 constexpr uint32_t ecEngine=0x00b94000;
+enum class EcMode : unsigned { Off=0, ObserveOnly=1, Active=2 };
 enum class EcResult { Sample, Invalid, Blocked, Occupied, Fatal };
 
 struct EcReport {
-    unsigned ok, err, streak, busy, raw, broken, received;
-    uint64_t stamp;
-    void record(EcResult result,unsigned bytes,uint64_t now) {
-        raw=received=0;
+    unsigned mode, ok, err, streak, stmpOk, stmpErr, stmpStreak, socDC;
+    unsigned busy, raw, rpm, peak, valid, broken, received;
+    unsigned rfanDisabled, stmpDisabled;
+    uint64_t stamp, lastOkUs;
+
+    static unsigned decodeFanWord(unsigned bytes) {
+        return ((bytes&0xffu)<<8)|((bytes>>8)&0xffu);
+    }
+    void recordOpenFailure(EcResult result) {
+        raw=rpm=valid=received=0;
+        if (result==EcResult::Occupied) {
+            if (++busy>=3) broken=1;
+            return;
+        }
+        busy=0;
+        ++err;
+        broken=1;
+    }
+    void recordTemp(EcResult result,unsigned clampedDC,uint64_t now) {
         if (result==EcResult::Occupied) {
             if (++busy>=3) broken=1;
             return;
         }
         busy=0;
         if (result==EcResult::Sample) {
-            ++ok; streak=0; raw=bytes; stamp=now; received=1;
+            ++stmpOk;
+            stmpStreak=0;
+            socDC=clampedDC;
+            lastOkUs=now;
         } else if (result==EcResult::Invalid) {
-            ++err;
-            if (++streak>=3) broken=1;
-        } else if (result==EcResult::Fatal || result==EcResult::Blocked) {
-            ++err; broken=1;
+            ++stmpErr;
+            if (++stmpStreak>=5) {
+                stmpDisabled=1;
+                if (rfanDisabled) broken=1;
+            }
+        } else {
+            ++stmpErr;
+            broken=1;
         }
     }
-    bool fresh(uint64_t now) const { return received && now>=stamp && now-stamp<=2000000; }
+    void record(EcResult result,unsigned bytes,uint64_t now) {
+        raw=rpm=valid=received=0;
+        if (result==EcResult::Occupied) {
+            if (++busy>=3) broken=1;
+            return;
+        }
+        busy=0;
+        if (result==EcResult::Sample) {
+            ++ok;
+            streak=0;
+            raw=bytes;
+            stamp=now;
+            lastOkUs=now;
+            received=1;
+            const unsigned word=decodeFanWord(bytes);
+            if (word!=0xffffu && word<=12000u) {
+                valid=1;
+                rpm=word;
+                if (word>peak) peak=word;
+            }
+        } else if (result==EcResult::Invalid) {
+            ++err;
+            if (++streak>=5) {
+                rfanDisabled=1;
+                if (mode!=unsigned(EcMode::Active) || stmpDisabled) broken=1;
+            }
+        } else if (result==EcResult::Fatal || result==EcResult::Blocked) {
+            ++err;
+            broken=1;
+        }
+    }
+    bool fresh(uint64_t now) const {
+        return !broken && received && now>=stamp && now-stamp<=2000000;
+    }
 };
 
 // Single writer. Readers never wait for the worker, even on emergency shutdown.
 struct EcSnapshot {
-    unsigned version, ok, err, raw, broken, received;
-    uint64_t stamp;
+    unsigned version, mode, ok, err, stmpOk, stmpErr, socDC;
+    unsigned raw, rpm, peak, valid, broken, received;
+    uint64_t stamp, lastOkUs;
     void publish(const EcReport &v) {
         __atomic_add_fetch(&version,1u,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&mode,v.mode,__ATOMIC_SEQ_CST);
         __atomic_store_n(&ok,v.ok,__ATOMIC_SEQ_CST);
         __atomic_store_n(&err,v.err,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&stmpOk,v.stmpOk,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&stmpErr,v.stmpErr,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&socDC,v.socDC,__ATOMIC_SEQ_CST);
         __atomic_store_n(&raw,v.raw,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&rpm,v.rpm,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&peak,v.peak,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&valid,v.valid,__ATOMIC_SEQ_CST);
         __atomic_store_n(&stamp,v.stamp,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&lastOkUs,v.lastOkUs,__ATOMIC_SEQ_CST);
         __atomic_store_n(&received,v.received,__ATOMIC_SEQ_CST);
         __atomic_store_n(&broken,v.broken,__ATOMIC_SEQ_CST);
         __atomic_add_fetch(&version,1u,__ATOMIC_SEQ_CST);
@@ -48,10 +115,18 @@ struct EcSnapshot {
     bool copy(EcReport &v) const {
         unsigned n=__atomic_load_n(&version,__ATOMIC_SEQ_CST);
         if (n&1u) return false;
+        v.mode=__atomic_load_n(&mode,__ATOMIC_SEQ_CST);
         v.ok=__atomic_load_n(&ok,__ATOMIC_SEQ_CST);
         v.err=__atomic_load_n(&err,__ATOMIC_SEQ_CST);
+        v.stmpOk=__atomic_load_n(&stmpOk,__ATOMIC_SEQ_CST);
+        v.stmpErr=__atomic_load_n(&stmpErr,__ATOMIC_SEQ_CST);
+        v.socDC=__atomic_load_n(&socDC,__ATOMIC_SEQ_CST);
         v.raw=__atomic_load_n(&raw,__ATOMIC_SEQ_CST);
+        v.rpm=__atomic_load_n(&rpm,__ATOMIC_SEQ_CST);
+        v.peak=__atomic_load_n(&peak,__ATOMIC_SEQ_CST);
+        v.valid=__atomic_load_n(&valid,__ATOMIC_SEQ_CST);
         v.stamp=__atomic_load_n(&stamp,__ATOMIC_SEQ_CST);
+        v.lastOkUs=__atomic_load_n(&lastOkUs,__ATOMIC_SEQ_CST);
         v.received=__atomic_load_n(&received,__ATOMIC_SEQ_CST);
         v.broken=__atomic_load_n(&broken,__ATOMIC_SEQ_CST);
         return n==__atomic_load_n(&version,__ATOMIC_SEQ_CST);
@@ -67,8 +142,10 @@ template<class Io> struct EcBus {
     // Only acknowledge observed master events. Never clear secondary IRQs or reserved bits.
     static constexpr unsigned clearable=errors|0x4c2000c1u;
     static constexpr unsigned cancelCmd=4u, abortCmd=2u;
-    unsigned mux[2], vote, s5, parent, proto, clk, scl, irq, mask, gran, tx0,tx1,rx0,rx1,width;
+    unsigned mux[2], vote, added, s5, parent, proto, clk, scl, irq, mask, gran, tx0,tx1,rx0,rx1,width;
     static constexpr unsigned nack=1u<<10, done=1u, failure=8u, addr=0x3bu<<9;
+    static constexpr unsigned dsdtClk=0x71u, dsdtScl=0xa02c1au;
+
     EcResult stop(const char *why,EcResult kind=EcResult::Fatal) { reason=why; return kind; }
     bool rd(unsigned reg,unsigned &v) { return io->read(ecEngine,reg,v); }
     bool idle(bool &free) {
@@ -82,28 +159,39 @@ template<class Io> struct EcBus {
         const unsigned div=clock>>4, cycle=counters&1023, hi=counters>>20, lo=(counters>>10)&1023;
         if (!div || hi<3 || lo<5 || cycle<16 || hi+lo+2>cycle ||
             div*cycle<174 || div*cycle>214) return false;
-        // Frequency alone cannot constrain the duty cycle. Admit the DSDT
-        // tuple, the Linux 19.2 MHz tuple and the two 24-cycle candidates.
+        // Admit Dell DSDT I2C6.CLKD (7/26/10/11), Linux 19.2 MHz (7/26/10/12),
+        // and the two 24-cycle 100 kHz tuples. Reject 400 kHz profiles.
         return (div==7 && cycle==26 && hi==10 && (lo==11 || lo==12)) ||
                (div==8 && cycle==24 && hi==7 && (lo==10 || lo==12));
+    }
+    void rearm() {
+        if (opened && width) armed=true;
     }
     EcResult open(Io &access) {
         armed=false;
         issued=lastIrq=controls=0;
         io=&access;
         if (!mapped) {
-            if (!io->add(pin(20)) || !io->add(pin(21)) || !io->add(votes,false) ||
+            if (!io->add(pin(20)) || !io->add(pin(21)) || !io->add(votes,true) ||
                 !io->add(ahb) || !io->add(functional)) return stop("map");
             mapped=true;
         }
         if (!io->read(pin(20),0,mux[0]) || !io->read(pin(21),0,mux[1])) return stop("mmio");
         if ((mux[0]&60)!=4 || (mux[1]&60)!=4) return stop("pins",EcResult::Blocked);
+        if (!io->read(votes,0x20,vote) || !io->read(functional,0x63c,parent)) return stop("mmio");
+        if (vote==~0u || parent==~0u || (parent&0x371eu)) return stop("clock",EcResult::Blocked);
+        const unsigned missingVote=0x83c0u & ~vote;
+        if (missingVote) {
+            if (!io->write(votes,0x20,vote|missingVote)) return stop("mmio");
+            added|=missingVote;
+            io->delay(50);
+            if (!io->read(votes,0x20,vote)) return stop("mmio");
+        }
         unsigned m,s,c,x;
-        if (!io->read(votes,0x20,vote) || !io->read(ahb,0,m) || !io->read(ahb,4,s) ||
-            !io->read(ahb,8,c) || !io->read(ahb,0x18,x) || !io->read(functional,0x62c,s5) ||
-            !io->read(functional,0x63c,parent)) return stop("mmio");
-        if (vote==~0u || (vote&0x83c0)!=0x83c0 || ((m|s|c|x|s5)&0x80000000u) ||
-            (parent&0x371e)) return stop("clock",EcResult::Blocked);
+        if (!io->read(ahb,0,m) || !io->read(ahb,4,s) || !io->read(ahb,8,c) ||
+            !io->read(ahb,0x18,x) || !io->read(functional,0x62c,s5)) return stop("mmio");
+        if ((vote&0x83c0u)!=0x83c0u || ((m|s|c|x|s5)&0x80000000u))
+            return stop("clock",EcResult::Blocked);
         // No access to the gated SE address space before the branch checks above.
         if (!opened && !io->add(ecEngine,true)) return stop("map");
         opened=true;
@@ -116,19 +204,34 @@ template<class Io> struct EcBus {
         if (!free) return stop("busy",EcResult::Occupied);
         unsigned tx,rx;
         if (!rd(0xe24,tx) || !rd(0xe28,rx) || !rd(0x48,clk) || !rd(0x278,scl)) return stop("mmio");
-        // GENI >=3.10 has an eight-bit depth field. Do not alias a deep
-        // FIFO to a small one by assuming bit 23 is an unrelated flag.
+        // GENI >=3.10 has an eight-bit depth field.
         txDepth=(tx>>16)&255; rxDepth=(rx>>16)&255;
         if (!rd(0x610,irq) || !rd(0x614,mask) || !rd(0xe1c,wrapper)) return stop("mmio");
         if (txDepth<16 || txDepth>64 || rxDepth<16 || rxDepth>64) return stop("depth",EcResult::Blocked);
-        if (!timing(clk,scl)) return stop("timing",EcResult::Blocked);
         if (irq) return stop("irq",EcResult::Blocked);
+        if (!clk && !scl) {
+            if (!io->write(ecEngine,0x48,dsdtClk) || !io->write(ecEngine,0x278,dsdtScl))
+                return stop("mmio");
+            clk=dsdtClk; scl=dsdtScl;
+        } else if (!timing(clk,scl)) {
+            return stop("timing",EcResult::Blocked);
+        }
+        if (wrapper&4u) {
+            if (!io->write(ecEngine,0xe1c,wrapper&~4u)) return stop("mmio");
+            wrapper&=~4u;
+        }
         if (!rd(0x254,gran) || !rd(0x260,tx0) || !rd(0x264,tx1) ||
             !rd(0x284,rx0) || !rd(0x288,rx1)) return stop("mmio");
+        if (!gran && !tx0 && !tx1 && !rx0 && !rx1) {
+            if (!io->write(ecEngine,0x260,0x7f8feu) || !io->write(ecEngine,0x264,0xffefeu) ||
+                !io->write(ecEngine,0x284,0x7f8feu) || !io->write(ecEngine,0x288,0xffefeu))
+                return stop("mmio");
+            tx0=rx0=0x7f8feu; tx1=rx1=0xffefeu;
+        }
         width=0;
         if (!gran && tx0==rx0 && tx1==rx1) {
-            if (tx0==0x7f8fe && tx1==0xffefe) width=4;
-            if (tx0==0xff && !tx1) width=1; // one MSB-first 8-bit vector with STOP
+            if (tx0==0x7f8feu && tx1==0xffefeu) width=4;
+            if (tx0==0xffu && !tx1) width=1;
         }
         if (!width) return stop("fifo",EcResult::Blocked);
         armed=true;
@@ -199,15 +302,59 @@ template<class Io> struct EcBus {
         lastIrq|=pending;
         return !(pending&2u) && ack(pending) && finish();
     }
+    bool pushTx(const uint8_t *tx,unsigned len) {
+        for (unsigned k=0;k<len;k+=width) {
+            unsigned word=0;
+            for (unsigned b=0;b<width && k+b<len;++b)
+                word|=unsigned(tx[k+b])<<(8*b);
+            if (!io->write(ecEngine,0x700,word)) return false;
+        }
+        return true;
+    }
+    EcResult writeStmp(unsigned tempDC) {
+        const unsigned command=(1u<<27)|addr;
+        const uint8_t payload[6]={0xfbu,0x20u,0x01u,0x02u,uint8_t(tempDC&0xffu),uint8_t((tempDC>>8)&0xffu)};
+        if (!io->write(ecEngine,0x26c,6) || !io->write(ecEngine,0x600,command)) return stop("mmio");
+        issued=command;
+        if (!pushTx(payload,6)) return stop("mmio");
+        for (unsigned n=0;n<500;++n) {
+            unsigned event;
+            if (!rd(0x610,event)) return stop("mmio");
+            lastIrq|=event;
+            if ((event&(errors&~(nack|failure))) || ((event&failure) && !(event&nack)))
+                return stop("bus");
+            if (event&nack) return stop("nack",EcResult::Invalid);
+            if (!(event&done)) { io->delay(10); continue; }
+            if (!ack(event)) return stop("mmio");
+            if (!finish()) return stop("drain");
+            return EcResult::Sample;
+        }
+        return stop("timeout");
+    }
+    EcResult sendTemp(unsigned tempDC) {
+        issued=lastIrq=controls=0;
+        if (tempDC<200 || tempDC>1050) return stop("range",EcResult::Invalid);
+        if (!armed) return stop("closed");
+        armed=false;
+        bool free;
+        if (!idle(free) || !rd(0x610,irq)) return stop("mmio");
+        if (!free) return stop("busy",EcResult::Occupied);
+        if (irq) return stop("irq",EcResult::Blocked);
+        EcResult result=writeStmp(tempDC);
+        if (result!=EcResult::Sample) {
+            if (issued && !recover()) return stop("unclean");
+            if (controls || (lastIrq&(errors&~(nack|failure)))) result=EcResult::Fatal;
+        }
+        issued=0;
+        return result;
+    }
     EcResult phase(bool read,unsigned &bytes) {
         const unsigned command=((read?2u:1u)<<27)|addr|(read?0u:4u);
         if (!io->write(ecEngine,0x600,command)) return stop("mmio");
         issued=command;
         if (!read) {
-            // No dependency on TX watermark or IRQ delivery.
-            const unsigned data=0x0022fb;
-            for (unsigned k=0;k<3;k+=width)
-                if (!io->write(ecEngine,0x700,width==4?data:((data>>(8*k))&255))) return stop("mmio");
+            const uint8_t req[3]={0xfbu,0x22u,0x00u};
+            if (!pushTx(req,3)) return stop("mmio");
         }
         for (unsigned n=0;n<500;++n) {
             unsigned event;
@@ -241,7 +388,7 @@ template<class Io> struct EcBus {
             }
             if (!ack(event)) return stop("mmio");
             if (!finish()) return stop("drain");
-            if (used!=3 || (bytes&65535)==65535) return stop("reply",EcResult::Invalid);
+            if (used!=3) return stop("reply",EcResult::Invalid);
             return EcResult::Sample;
         }
         return stop("timeout");
@@ -259,7 +406,6 @@ template<class Io> struct EcBus {
         EcResult result=phase(false,bytes);
         if (result==EcResult::Sample) result=phase(true,bytes);
         if (result!=EcResult::Sample) {
-            // The previous length registers are not ownership evidence.
             bytes=0;
             if (issued && !recover()) return stop("unclean");
             // Cancellation, abort and late protocol errors always latch off.

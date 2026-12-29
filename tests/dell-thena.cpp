@@ -50,6 +50,8 @@ struct Sensors {
         if (off==0xe4) v=(condition==4 || condition==9 || condition==10 || condition>=18) ? 0:1;
         else {
             ++statusReads;
+            if (condition==24) { v=(1u<<21)|emergencyDC; return true; }
+            if (condition==25) { v=(1u<<21)|680u; return true; }
             if (condition>=18) {
                 // Snapshot 390 supplied only bank maxima and one final hole.
                 // These per-point words and subsequent recovery are synthetic.
@@ -62,7 +64,7 @@ struct Sensors {
                 v=(1u<<21)|maxima[(addr-tmBase(0))/4096];
                 if (addr==tmBase(1) && off==0xa8) {
                     if (condition==18) v=417; // valid bit clear
-                    if (condition==20) v=(1u<<21)|650;
+                    if (condition==20) v=(1u<<21)|limitDC;
                     if (condition==21) return false;
                 }
                 return true;
@@ -77,8 +79,8 @@ struct Sensors {
             if (addr==tmBase(3) && off==0xb4) {
                 if (condition==5) v=0;
                 if (condition==6) v=(1u<<21)|0xfff;
-                if (condition==7 || condition==10) v=(1u<<21)|650;
-                if (condition==8) v=(1u<<21)|649;
+                if (condition==7 || condition==10) v=(1u<<21)|limitDC;
+                if (condition==8) v=(1u<<21)|(limitDC-1);
             }
         }
         return true;
@@ -94,10 +96,10 @@ static void sensors() {
             assert(t.high==483 && t.ready==15 && s.statusReads==50);
             assert(t.trdy==(i==4 ? 0u:15u));
         }
-        if (i==7) assert(t.high==650 && t.complete());
-        if (i==8) assert(t.high==649);
+        if (i==7) assert(t.high==limitDC && t.complete());
+        if (i==8) assert(t.high==limitDC-1);
         if (i==9) assert(!t.high && !t.ready && s.statusReads==50);
-        if (i==10) assert(t.high==650 && t.missing(0)==2);
+        if (i==10) assert(t.high==limitDC && t.missing(0)==2);
         if (i==13) assert(t.fault==4);
         if (i==14) assert(t.missing(0)==0x1000);
         if (i==2 || i==3 || i==11 || i==12 || i==15 || i==17)
@@ -121,7 +123,7 @@ static void sensors() {
         Sensors bad{i};
         t.sample(partial); t.retry(bad); t.retry(live);
         assert(!t.safe() && t.rounds==2 && !t.retryable());
-        if (i==20) assert(t.high==650);
+        if (i==20) assert(t.high==limitDC);
         if (i==21) assert(t.fault==2);
         if (i==22) assert(t.rejected==1);
     }

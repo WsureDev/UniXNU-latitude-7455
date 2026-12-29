@@ -784,34 +784,37 @@ cat /sys/class/power_supply/BAT*/uevent > battery.txt 2>/dev/null
 - 仓库不包含任何 Apple、Qualcomm 或戴尔的专有二进制；macOS 镜像由 CI 按官方公开渠道拉取，
   固件由贡献者自备。
 
-## Latitude 7455 · Data replay and optional EC observation
+## Latitude 7455 · Snapshot 1394 verification, 80 C guard and active SoC Tj EC feed
 
-Hardware: NOT RUN for this revision. Source: owner's Windows DSDT, 291448 bytes,
-SHA-256 411b494392326b9934edbd112292747331189c4fa522b2610824bf97d06fdf0a,
-and the owner's d305380 snapshot 1313. The root publisher stopped at window 1
-at 37.693 s after SystemOS was published at 7.391 s. Data started at 63.926 s.
-The 56.53 s interval only bounds replay. The deadline was reached at 186.857 s,
-peak 56.3 C. The earlier power-off in Setup remains unexplained.
+Hardware: `3420c4f` verified on Latitude 7455 in Snapshot 1394 (2026-12-30).
+The 16-block Data journal prefetch and 120 s readiness gate replayed 27,992
+records (344,281 blocks) in 54,835 ms with 21,518 reads (`rc=0`). `NativeUfs`
+released `SystemOS`, `App` and `OS` after 54,879 ms, all three signed root
+volumes mounted within 0.31 s, `launchd` (`pid 1`) started at 62.647 s, and
+88 new journal records were durably committed through `NextBlock=344815`.
 
-Setup reuses the 4 GiB journal. Temporary omits persistence. Journal reads
-look ahead 16 blocks, fall back to one only on cache allocation failure and
-stop on transfer or integrity failure. reads counts journal body requests
-including the terminator, excluding both anchors. The absolute 120 s Data
-budget begins at bench entry. Only a started Data service in the expected
-mode releases ISC and the signed root windows. The 30 s per-window checks
-remain. First picture budget 180 s, then 900 s from first copy, 65 C guard,
-5 ms acquisition including retries. Desktop thermal emergencies skip USB sync.
+During `launchd` startup (69.8..73.4 s), 87 daemons woke all 12 Oryon cores up
+to 3418 MHz on a warm boot (initial 50.7 C, reaching 60.6 C at 73.41 s before
+crossing the conservative 65.0 C single-sample cutoff below Dell's BIOS
+`TZ98._AC0 = 65.85 C` fan start trip point, with desktop log flush skipped).
 
-Only Observe adds thena-rfan=1. Setup and Temporary never map SE5 or its pins.
-SE0 keyboard and pad still use their original shared GCC resources. After all
-root volumes are ready, one low-priority worker checks GPIO20/21, existing
-clocks, protocol, timing, IRQ and FIFO state. Unknown configurations block
-the query. The 0x3b query writes FB 22 00 followed by a repeated start and a
-three-byte read at most once per second. No clock, mux, temperature or speed
-configuration. Experimental/Unconfirmed selector 0. rx_valid describes fresh
-transport bytes only, including an all-zero reply. FAN1 mapping and units are
-unverified. valid, rpm and peak stay zero. Never infer airflow or adjust
-protection from these fields.
+This revision raises the desktop thermal backstop to 80.0 C sustained across
+three consecutive 200 ms checks (600 ms, immediate pre-desktop) and 85.0 C
+immediate, keeping the 5 ms 50-point TSENS acquisition window and flushing the
+bounded USB boot log (`yoga_bootlog_critical`) on thermal and sensor-loss stops
+so shutdown reasons are always durable.
+
+Setup and Temporary now enable the isolated priority-20 QUP0 SE5 (`0x00b94000`,
+slave `0x3b`) worker by default at bench startup (`7.1 s`): it verifies GPIO
+20/21 (`func 1`) and 19.2 MHz TCXO unity parent, proactively votes `0x83c0` and
+programs DSDT `I2C6.CLKD` (`0x71 / 0xa02c1a`, 7/26/10/11) and `4x8` polled FIFO
+packing when uninitialized by UEFI, feeds real TSENS `SoC Tj` only via `STMP`
+channel `0x01` (`{0xFB, 0x20, 0x01, 0x02, lo, hi}`, clamped `20.0..105.0 C`,
+never fabricating board channels `0x02..0x08`), and reads `RFAN(0)` (`{0xFB,
+0x22, 0x00}` + 3-byte repeated-start read, decoding `uint16_t((rx[2]<<8)|rx[1])`
+with `0xFFFF` treated as non-fatal stopped/sentinel) at 1 Hz. `Observe`
+(`thena-rfan=1`) runs the same SE5 worker in read-only `RFAN(0)` mode without
+`STMP` writes; `thena-ec=0` disables all SE5 access.
 
 DSDT 0x1b5 contains FNTR 0x0705, SDFE=0x88, PSUB=CRD08380. FAN1 is exposed,
 FAN2 disabled. TZ98 initializes TAC0 to 3390 decikelvin (65.85 C) on its

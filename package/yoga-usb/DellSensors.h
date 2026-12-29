@@ -2,13 +2,16 @@
 #pragma once
 #include <stdint.h>
 
-// Read only. No PEP, EC, SPMI, reset, mask or trip point programming.
-// The guard is for a bounded bring-up session; it does not replace cooling.
+// Read-only TSENS v2 50-point monitor. Active SoC Tj thermal feed runs on an
+// isolated QUP0 SE5 worker (DellEc.h). The guard provides a bounded backstop:
+// 80.0 C sustained (3 desktop checks = 600 ms, or immediate pre-desktop) and
+// 85.0 C immediate, above Dell TZ98._AC0 (65.85 C) and well below X1E _PSV/_CRT.
 namespace Thena {
 constexpr unsigned banks = 4;
 constexpr uint32_t tmBase(unsigned i) { return 0x0c271000 + 0x1000*i; }
 constexpr uint32_t srotBase(unsigned i) { return 0x0c222000 + 0x1000*i; }
-constexpr unsigned limitDC = 650; // deliberately conservative test cutoff, not a Dell trip point
+constexpr unsigned limitDC = 800;
+constexpr unsigned emergencyDC = 850;
 
 struct Thermal {
     unsigned version[banks], ctrl[banks], valid[banks], maxDC[banks], trdy, ready;

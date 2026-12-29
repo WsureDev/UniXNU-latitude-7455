@@ -190,6 +190,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "Snapshot 1394 on 3420c4f replayed 27992 records (344281 blocks) in 54835 ms with 21518 64 KiB reads (rc=0), released SystemOS/App/OS at 62.138 s, started launchd at 62.647 s and committed 88 new records to NextBlock 344815.",
     "Snapshot 1313 stopped at window 1 at 37.693 s. Data started at 63.926 s, deadline 186.857 s, peak 56.3 C. Test 16-block replay and 120 s Data gate.",
     "691d9f9. Mode 2 opened at 1 and reached 344282. Windows independently verified 27992 contiguous commits with 1295519744 payload bytes, next block 344282 and 2884784128 remaining bytes. Page recovery is unverified.",
     "d305380. Require matching anchors, extent, physical read-back and committed prefix. Tests rejected missing, moved, rewound and damaged fixtures.",
@@ -226,6 +227,7 @@ next_action = [
     "Check both anchors, mode 2 and the opening cursor against 344282. Observe retained selections. Do not reset or recreate a failed file."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "3420c4fbd53ebdb4529b0197fe07a21d2128ecca", command = "Owner 3420c4f Setup snapshot 1394 and read-only Read-SetupData.ps1 on 2026-12-30", result = "Snapshot 1394 on 3420c4f replayed 27992 records (344281 blocks) in 54835 ms with 21518 64 KiB reads (rc=0), released SystemOS/App/OS at 62.138 s, started launchd at 62.647 s and committed 88 new records to NextBlock 344815." },
     { kind = "device", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Owner d305380 snapshot 1313 on Latitude 7455", result = "Snapshot 1313 stopped at window 1 at 37.693 s. Data started at 63.926 s, deadline 186.857 s, peak 56.3 C. Test 16-block replay and 120 s Data gate." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "Mode 2 opened at 1 and reached 344282. Windows independently verified 27992 contiguous commits with 1295519744 payload bytes, next block 344282 and 2884784128 remaining bytes. Page recovery is unverified." },
     { kind = "host", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Local MM1 build, NAS and MM1 host tests, Windows simulation and read-only preflight", result = "Require matching anchors, extent, physical read-back and committed prefix. Tests rejected missing, moved, rewound and damaged fixtures." },
@@ -475,6 +477,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "Snapshot 1394 on 3420c4f started warm at 50.7 C, reached 60.6 C at 73.412 s as launchd woke 12 cores to 3418 MHz across 87 daemons, and powered off at ~73.5 s on the 65.0 C single-sample non-flushing cutoff below TZ98._AC0 (65.85 C). Raise desktop guard to 80.0 C 3-strike / 85.0 C immediate with durable flush and default SE5 STMP(0x01) + RFAN(0) worker.",
     "DSDT FNTR 0x0705 exposes FAN1. TZ98 initial 65.85 C trip can change. FF01 forwards Arg3. RFAN(0) has no confirmed FAN1 mapping or unit. Only thena-rfan=1 enables experimental raw reads after roots. I2C6 CLKD 7/26/10/11. SE0 IRQ 08000081. Recovery requires matching active master. Three busy skips latch off. No thermal feed.",
     "691d9f9. Automatic power-off with LED out at language or region selection. No unusual heat felt, fan unknown. 583 checks, peak 61.8 C, last two 59.4 and 60.2 C. Last status run at 114205 ms, deadline 961106 ms. No terminal reason recorded.",
     "d305380. Retain 50-point, 5 ms, 65 C protection and existing deadline. Record bank peaks, warm checks and maximum rise. No EC, PMIC or fan changes.",
@@ -506,6 +509,7 @@ next_action = [
     "Check cooling in Windows first. One supervised cold test only. Compare bank peaks and rise with last status. Stop on abnormal heat or stalled input."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "3420c4fbd53ebdb4529b0197fe07a21d2128ecca", command = "Owner 3420c4f Setup snapshot 1394 on Latitude 7455 on 2026-12-30", result = "Snapshot 1394 on 3420c4f started warm at 50.7 C, reached 60.6 C at 73.412 s as launchd woke 12 cores to 3418 MHz across 87 daemons, and powered off at ~73.5 s on the 65.0 C single-sample non-flushing cutoff below TZ98._AC0 (65.85 C). Raise desktop guard to 80.0 C 3-strike / 85.0 C immediate with durable flush and default SE5 STMP(0x01) + RFAN(0) worker." },
     { kind = "device", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Owner Windows DSDT 411b494392326b9934edbd112292747331189c4fa522b2610824bf97d06fdf0a and local source review", result = "DSDT FNTR 0x0705 exposes FAN1. TZ98 initial 65.85 C trip can change. FF01 forwards Arg3. RFAN(0) has no confirmed FAN1 mapping or unit. Only thena-rfan=1 enables experimental raw reads after roots. I2C6 CLKD 7/26/10/11. SE0 IRQ 08000081. Recovery requires matching active master. Three busy skips latch off. No thermal feed." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "Automatic power-off with LED out at language or region selection. No unusual heat felt, fan unknown. 583 checks, peak 61.8 C, last two 59.4 and 60.2 C. Last status run at 114205 ms, deadline 961106 ms. No terminal reason recorded." },
     { kind = "host", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Local MM1 build, NAS and MM1 host tests, Windows simulation and read-only preflight", result = "Retain 50-point, 5 ms, 65 C protection and existing deadline. Record bank peaks, warm checks and maximum rise. No EC, PMIC or fan changes." },

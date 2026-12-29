@@ -23,6 +23,7 @@ extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,uns
 extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
 static void ecStatus();
 static void ecConfigure();
+static void ecLaunch();
 namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
@@ -118,6 +119,8 @@ static inline void inc(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);
 // Only the thread that observes the second prerequisite starts IOHID.
 static unsigned joined, bridgeStage, monitoring, stopping;
 static unsigned checks, retries, thirdPass, nearLimit, longWindows, longestUs, worstPoint;
+static unsigned guardStrikes;
+static bool lastHardFault;
 static uint64_t firstCopyUs, publishedUs, lastActionUs;
 // One writer (the monitor once armed). Never use telemetry for a safety decision.
 static uint64_t lastCompleteUs;
@@ -366,6 +369,7 @@ static bool measure(bool log) {
     const uint64_t elapsed=now-start;
     const bool expired=elapsed>=Thermal::windowUs || (!rapid && now>=cutoff());
     const bool ok=t.safe() && !expired;
+    lastHardFault=(t.fault!=0) || (t.rejected!=0) || (t.high>=emergencyDC) || !rapid;
     if (ok && !shortCheck) {
         if(rapid) {
             __atomic_fetch_add(&immediateReads,t.quickReads,__ATOMIC_RELAXED);
@@ -382,17 +386,19 @@ static bool measure(bool log) {
         }
         if(t.rounds>1)inc(retries);
         if(t.rounds>2)inc(thirdPass);
-        if(t.high>=630)inc(nearLimit);
+        if(t.high>=limitDC-20)inc(nearLimit);
         if(elapsed>=4000)inc(longWindows);
         if(elapsed>load(longestUs))set(longestUs,unsigned(elapsed));
         inc(checks);
     }
-    // Never block a desktop thermal stop on console output or a disk flush.
+    const bool fatalStop=!ok && (lastHardFault || guardStrikes+1>=3);
     if (log || (!ok && (shortCheck || !load(monitoring)))) {
         for (unsigned i=0; i<banks; ++i)
             printf("Thena TSENS%u ver=%x ctrl=%x ready=%u valid=%x max_dC=%u fault=%u format_or_range=%u trdy=%u enabled=%x missing=%x scans=%u\n",
                 i,t.version[i],t.ctrl[i],(t.ready>>i)&1,t.valid[i],t.maxDC[i],(t.fault>>i)&1,(t.rejected>>i)&1,
                 (t.trdy>>i)&1,t.enabled(i),t.missing(i),t.rounds);
+    }
+    if (log || (!ok && (shortCheck || !load(monitoring))) || fatalStop) {
         // The independent writer avoids a console stall per retry row.
         for (unsigned r=0; r<t.rounds; ++r) {
             char line[160];
@@ -408,7 +414,12 @@ static bool measure(bool log) {
 }
 static void guard() {
     if (xhci_now_us()>=cutoff()) off("deadline");
-    if (!measure(false)) off(load(latest)>=limitDC ? "hot" : "sensor-loss",shortCheck);
+    if (!measure(false)) {
+        if (lastHardFault || ++guardStrikes>=3)
+            off(load(latest)>=limitDC ? "hot" : "sensor-loss",true);
+    } else {
+        guardStrikes=0;
+    }
     if (xhci_now_us()>=cutoff()) off("deadline");
 }
 static void monitor(void *,wait_result_t) {
@@ -618,6 +629,8 @@ static void begin() {
     if (kernel_thread_start(monitor,nullptr,&thread)!=KERN_SUCCESS) off("no-monitor");
     set(monitoring,1);
     thread_deallocate(thread);
+    printf("Thena: Replaying 4 GiB Setup Data (~55s) before launchd/GUI. Screen stays still during replay.\n");
+    ecLaunch();
 }
 } // namespace Thena
 
@@ -738,15 +751,33 @@ namespace {
 using namespace Thena;
 struct EcIO : Mmio {
     bool write(uint32_t base,unsigned reg,uint32_t value) {
+        if (base==votes) {
+            if (reg!=0x20 || (value&0x83c0u)!=0x83c0u) return false;
+            volatile uint32_t *p=at(base,reg);
+            uint64_t esr=0;
+            return p && yoga_safe_mmio_wr32(p,value,&esr);
+        }
         if (base!=ecEngine) return false;
         switch (reg) {
-        case 0x26c: case 0x270: if (value!=3) return false; break;
+        case 0x48: if (value!=EcBus<EcIO>::dsdtClk) return false; break;
+        case 0x278: if (value!=EcBus<EcIO>::dsdtScl) return false; break;
+        case 0xe1c: if (value&4u) return false; break;
+        case 0x254: if (value!=0) return false; break;
+        case 0x260: case 0x284: if (value!=0x7f8feu) return false; break;
+        case 0x264: case 0x288: if (value!=0xffefeu) return false; break;
+        case 0x26c: if (value!=3 && value!=6) return false; break;
+        case 0x270: if (value!=3) return false; break;
         case 0x604: if (value!=4 && value!=2) return false; break;
         case 0x618: if (!value || (value&~EcBus<EcIO>::clearable)) return false; break;
         case 0x600:
-            if (value!=((1u<<27)|(0x3bu<<9)|4u) && value!=((2u<<27)|(0x3bu<<9))) return false;
+            if (value!=((1u<<27)|(0x3bu<<9)) &&
+                value!=((1u<<27)|(0x3bu<<9)|4u) &&
+                value!=((2u<<27)|(0x3bu<<9))) return false;
             break;
-        case 0x700: if (value!=0x22fb && value!=0xfb && value!=0x22 && value!=0) return false; break;
+        case 0x700:
+            if (value!=0x22fbu && value!=0x020120fbu &&
+                !(value>=200u && value<=1050u) && value>0xffu) return false;
+            break;
         default: return false;
         }
         volatile uint32_t *p=at(base,reg);
@@ -755,38 +786,69 @@ struct EcIO : Mmio {
     }
     void close() { while (used) pages[--used].map->release(); }
 };
-unsigned observe;
+unsigned ecMode, ecLaunched;
 EcSnapshot snapshot;
 
+const char *ecModeName(unsigned m) {
+    return m==unsigned(EcMode::Active) ? "active" :
+           m==unsigned(EcMode::ObserveOnly) ? "observe" : "off";
+}
 void ecInit(const char *state,const char *why,const EcBus<EcIO> &b) {
-    char row[384];
+    char row[416];
     const int n=snprintf(row,sizeof row,
-        "\nThena ec init=%s reason=%s pins=%x/%x vote=%x s5=%x parent=%x proto=%x clk=%x scl=%x irq=%x en=%x e1c=%x state=%x depth=%u/%u gran=%x tx=%x/%x rx=%x/%x width=%u\n",
-        state,why,b.mux[0],b.mux[1],b.vote,b.s5,b.parent,b.proto,b.clk,b.scl,b.irq,b.mask,
-        b.wrapper,b.state,b.txDepth,b.rxDepth,b.gran,b.tx0,b.tx1,b.rx0,b.rx1,b.width);
+        "\nThena ec init=%s reason=%s mode=%s pins=%x/%x vote=%x added=%x s5=%x parent=%x proto=%x clk=%x scl=%x irq=%x en=%x e1c=%x state=%x depth=%u/%u gran=%x tx=%x/%x rx=%x/%x width=%u\n",
+        state,why,ecModeName(load(ecMode)),b.mux[0],b.mux[1],b.vote,b.added,b.s5,b.parent,b.proto,b.clk,b.scl,
+        b.irq,b.mask,b.wrapper,b.state,b.txDepth,b.rxDepth,b.gran,b.tx0,b.tx1,b.rx0,b.rx1,b.width);
     if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
 }
 void ecWorker(void *,wait_result_t) {
     EcIO io={};
     EcBus<EcIO> bus={};
     EcReport v={};
+    v.mode=load(ecMode);
     bool initial=true;
     while (!load(stopping) && !v.broken) {
-        EcResult result=bus.open(io);
-        const bool allowed=result==EcResult::Sample;
-        const char *why=bus.reason;
+        EcResult openRes=bus.open(io);
+        const char *openWhy=bus.reason;
         const unsigned before=bus.state;
-        unsigned bytes=0;
+        uint64_t now=xhci_now_us();
         if (load(stopping)) break;
-        if (allowed) result=bus.query(bytes);
-        const uint64_t now=xhci_now_us();
-        v.record(result,bytes,now);
+        bool stepBusy=false, stepBlocked=false;
+        if (openRes!=EcResult::Sample) {
+            v.recordOpenFailure(openRes);
+            stepBusy=(openRes==EcResult::Occupied);
+            stepBlocked=(openRes!=EcResult::Occupied);
+        } else {
+            bool didTemp=false;
+            const unsigned soc=load(latest);
+            if (v.mode==unsigned(EcMode::Active) && !v.stmpDisabled && soc>=50) {
+                const unsigned clamped=soc<200 ? 200 : (soc>1050 ? 1050 : soc);
+                EcResult tr=bus.sendTemp(clamped);
+                now=xhci_now_us();
+                v.recordTemp(tr,clamped,now);
+                didTemp=true;
+                if (tr==EcResult::Occupied) stepBusy=true;
+                else if (tr==EcResult::Blocked) stepBlocked=true;
+            }
+            if (!load(stopping) && !v.broken && !stepBusy && !stepBlocked && !v.rfanDisabled) {
+                if (didTemp) {
+                    io.delay(100);
+                    bus.rearm();
+                }
+                unsigned bytes=0;
+                EcResult qr=bus.query(bytes);
+                now=xhci_now_us();
+                v.record(qr,bytes,now);
+                if (qr==EcResult::Occupied) stepBusy=true;
+                else if (qr==EcResult::Blocked) stepBlocked=true;
+            }
+        }
         snapshot.publish(v);
-        if (initial && (result!=EcResult::Occupied || v.broken)) {
-            const bool ready=allowed && result!=EcResult::Occupied && result!=EcResult::Blocked;
+        if (initial && (!stepBusy || v.broken)) {
+            const bool ready=(openRes==EcResult::Sample) && !stepBusy && !stepBlocked;
             const unsigned after=bus.state;
             if (ready) bus.state=before;
-            ecInit(ready?"ok":"blocked",ready?why:bus.reason,bus);
+            ecInit(ready?"ok":"blocked",ready?openWhy:bus.reason,bus);
             bus.state=after;
             initial=false;
         }
@@ -806,14 +868,26 @@ void ecWorker(void *,wait_result_t) {
 }
 }
 static void ecConfigure() {
+    Thena::set(ecMode,0);
+    Thena::set(ecLaunched,0);
+    if (Thena::shortCheck) {
+        ecInit("off","disabled",{});
+        return;
+    }
     char arg[16]={};
-    if (!Thena::shortCheck && PE_parse_boot_arg_str("thena-rfan",arg,sizeof arg) &&
-        arg[0]=='1' && !arg[1]) Thena::set(observe,1);
-    else ecInit("off","disabled",{});
+    if (PE_parse_boot_arg_str("thena-ec",arg,sizeof arg) && arg[0]=='0' && !arg[1]) {
+        ecInit("off","disabled",{});
+        return;
+    }
+    if (PE_parse_boot_arg_str("thena-rfan",arg,sizeof arg) && arg[0]=='1' && !arg[1]) {
+        Thena::set(ecMode,unsigned(Thena::EcMode::ObserveOnly));
+        return;
+    }
+    Thena::set(ecMode,unsigned(Thena::EcMode::Active));
 }
-void dellEcRootsReady();
-void dellEcRootsReady() {
-    if (!Thena::load(observe) || !yogaRootsReady() || Thena::load(Thena::stopping)) return;
+static void ecLaunch() {
+    if (!Thena::load(ecMode) || Thena::load(Thena::stopping)) return;
+    if (__atomic_exchange_n(&ecLaunched,1u,__ATOMIC_ACQ_REL)) return;
     thread_t t=nullptr;
     if (kernel_thread_start_priority(ecWorker,nullptr,20,&t)!=KERN_SUCCESS) {
         ecInit("blocked","thread",{});
@@ -821,18 +895,24 @@ void dellEcRootsReady() {
     }
     thread_deallocate(t);
 }
+void dellEcRootsReady();
+void dellEcRootsReady() {
+    if (yogaRootsReady()) ecLaunch();
+}
 static void ecStatus() {
-    if (!Thena::load(observe)) return;
+    const unsigned m=Thena::load(ecMode);
+    if (!m) return;
     Thena::EcReport v={};
     if (!snapshot.copy(v)) return;
     const uint64_t now=xhci_now_us();
-    const unsigned age=v.stamp && now>=v.stamp ? unsigned((now-v.stamp)/1000) : 0;
+    const uint64_t ref=v.lastOkUs ? v.lastOkUs : v.stamp;
+    const unsigned age=ref && now>=ref ? unsigned((now-ref)/1000) : 0;
     const bool fresh=v.fresh(now);
-    // Experimental/Unconfirmed selector 0. rx_valid describes transport only.
-    // No confirmed selector, units or calibration: RPM validity and peak stay zero.
-    char row[224];
+    const unsigned valid=fresh ? v.valid : 0u;
+    const unsigned rpm=valid ? v.rpm : 0u;
+    char row[256];
     int n=snprintf(row,sizeof row,
-        "\nThena ec sel=0 valid=0 rpm=0 peak=0 raw=%06x ok=%u err=%u age_ms=%u broken=%u rx_valid=%u\n",
-        fresh?v.raw:0u,v.ok,v.err,age,v.broken,unsigned(fresh));
+        "\nThena ec mode=%u sel=0 valid=%u rpm=%u peak=%u raw=%06x ok=%u err=%u stmp_ok=%u stmp_err=%u soc_dC=%u age_ms=%u broken=%u rx_valid=%u\n",
+        v.mode ? v.mode : m,valid,rpm,v.peak,fresh?v.raw:0u,v.ok,v.err,v.stmpOk,v.stmpErr,v.socDC,age,v.broken,unsigned(fresh));
     if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
 }

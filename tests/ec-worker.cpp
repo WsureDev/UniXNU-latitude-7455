@@ -7,13 +7,13 @@
 #include "DellEc.h"
 static bool roots;
 static unsigned accesses, threads;
-static const char *option;
+static const char *rfanOpt, *ecOpt;
 static std::string line,history;
 static uint64_t now=88;
-static unsigned busyRounds,stateReads,writes,initCount,irq,rx;
+static unsigned busyRounds,stateReads,writes,stmpWrites,rfanReads,initCount,irq,rx;
 namespace Thena {
 bool shortCheck=false;
-unsigned stopping;
+unsigned stopping, latest=684;
 unsigned load(const unsigned &v){return v;}
 void set(unsigned &v,unsigned n){v=n;}
 struct Mmio {
@@ -34,28 +34,35 @@ struct Mmio {
             case 0x264:case 0x288:out=0xffefe;break;
             case 0x610:out=irq;break;
             case 0x804:out=rx;break;
-            case 0x780:rx=0;out=0x030201;break;
+            case 0x780:rx=0;out=0x0e1002;break;
         }
         return true;
     }
     volatile uint32_t *at(unsigned base,unsigned reg){
-        assert(base==ecEngine);static uint32_t offset;offset=reg;return &offset;
+        assert(base==ecEngine || base==votes);
+        static uint32_t offset;offset=(base==votes ? 0x10000u : 0u)|reg;
+        return &offset;
     }
     void delay(unsigned){}
 };
 }
 bool yoga_safe_mmio_wr32(volatile uint32_t *p,unsigned value,uint64_t*){
     ++writes;
-    if(*p==0x600){
-        if((value>>27)==2){irq=0x08000081;rx=0xb0000001;}
-        else irq=1;
-    } else if(*p==0x618)irq&=~value;
+    const unsigned reg=*p & 0xffffu;
+    if(reg==0x600){
+        if((value>>27)==2){++rfanReads;irq=0x08000081;rx=0xb0000001;}
+        else {if(!(value&4u))++stmpWrites;irq=1;}
+    } else if(reg==0x618)irq&=~value;
     return true;
 }
 bool PE_parse_boot_arg_str(const char *s,char *out,unsigned n){
+    if (!strcmp(s,"thena-ec")) {
+        if (!ecOpt) return false;
+        snprintf(out,n,"%s",ecOpt);return true;
+    }
     assert(!strcmp(s,"thena-rfan"));
-    if (!option) return false;
-    snprintf(out,n,"%s",option);return true;
+    if (!rfanOpt) return false;
+    snprintf(out,n,"%s",rfanOpt);return true;
 }
 using thread_t=void *;
 using wait_result_t=int;
@@ -77,32 +84,57 @@ void dell_bootlog_row(const char *s,unsigned n) {
 }
 #include "worker.inc"
 int main(){
+    // Explicit off via shortCheck or thena-ec=0.
     roots=true;
-    for (const char *p : {"","0","01","1x","1"}) {
-        option=p;Thena::shortCheck=!strcmp(p,"1");
-        ecConfigure();dellEcRootsReady();ecStatus();
-        assert(!threads && !accesses && line.find("init=off")!=std::string::npos);
-    }
-    Thena::shortCheck=false; roots=false;
-    ecConfigure();dellEcRootsReady();assert(!threads && !accesses);
-    roots=true;dellEcRootsReady();assert(threads==1);
-    Thena::EcReport r={};r.record(Thena::EcResult::Sample,0,77);
-    snapshot.publish(r);ecStatus();assert(line.find("raw=000000")!=std::string::npos && line.find("rx_valid=1")!=std::string::npos);
+    Thena::shortCheck=true; rfanOpt=nullptr; ecOpt=nullptr;
+    ecConfigure();ecLaunch();dellEcRootsReady();ecStatus();
+    assert(!threads && !accesses && line.find("init=off reason=disabled mode=off")!=std::string::npos);
+
+    Thena::shortCheck=false; ecOpt="0";
+    ecConfigure();ecLaunch();dellEcRootsReady();ecStatus();
+    assert(!threads && !accesses && line.find("init=off reason=disabled mode=off")!=std::string::npos);
+
+    // Default desktop mode (no boot args): Active mode starts immediately at ecLaunch() before roots!
+    ecOpt=nullptr; rfanOpt=nullptr; roots=false;
+    ecConfigure(); assert(ecMode==unsigned(Thena::EcMode::Active));
+    ecLaunch(); assert(threads==1);
+    roots=true; dellEcRootsReady(); assert(threads==1); // idempotent once launched
+
+    // Observe mode (thena-rfan=1): read-only RFAN(0), zero STMP writes.
+    threads=0; rfanOpt="1";
+    ecConfigure(); assert(ecMode==unsigned(Thena::EcMode::ObserveOnly));
+    ecLaunch(); assert(threads==1);
+    history.clear();initCount=stateReads=Thena::stopping=writes=stmpWrites=rfanReads=0;
+    now=88;busyRounds=0;ecWorker(nullptr,0);
+    Thena::EcReport obsSaved={};
+    assert(snapshot.copy(obsSaved) && initCount==1 && !stmpWrites && rfanReads==1);
+    assert(history.find("init=ok reason=ready mode=observe")!=std::string::npos);
+    assert(obsSaved.ok==1 && obsSaved.stmpOk==0 && obsSaved.rpm==3600 && obsSaved.peak==3600);
+    ecStatus();
+    assert(line.find("Thena ec mode=1 sel=0 valid=1 rpm=3600 peak=3600 raw=02100e ok=1 err=0 stmp_ok=0 stmp_err=0 soc_dC=0")!=std::string::npos);
+
+    // Active mode worker cycle: STMP(0x01, 684) + RFAN(0), deferred init on 1..2 busy, 3-busy latch.
+    rfanOpt=nullptr; ecConfigure();
     for(unsigned i : {1u,2u,3u}){
-        history.clear();initCount=stateReads=Thena::stopping=writes=0;
+        history.clear();initCount=stateReads=Thena::stopping=writes=stmpWrites=rfanReads=0;
         now=88;busyRounds=i;ecWorker(nullptr,0);
         Thena::EcReport saved={};assert(snapshot.copy(saved) && initCount==1);
         if(i<3){
-            assert(history.find("init=ok reason=ready")!=std::string::npos && history.find("blocked")==std::string::npos);
-            assert(saved.ok==1 && !saved.broken && saved.received && writes && saved.raw==0x010203);
+            assert(history.find("init=ok reason=ready mode=active")!=std::string::npos && history.find("blocked")==std::string::npos);
+            assert(saved.stmpOk==1 && saved.socDC==684 && stmpWrites==1 && rfanReads==1);
+            assert(saved.ok==1 && !saved.broken && saved.received && saved.valid==1 && saved.rpm==3600 && saved.peak==3600);
+            ecStatus();
+            assert(line.find("Thena ec mode=2 sel=0 valid=1 rpm=3600 peak=3600 raw=02100e ok=1 err=0 stmp_ok=1 stmp_err=0 soc_dC=684")!=std::string::npos);
         }else{
-            assert(history.find("init=blocked reason=busy")!=std::string::npos && !writes && saved.broken);
+            assert(history.find("init=blocked reason=busy mode=active")!=std::string::npos && !writes && saved.broken);
             assert(history.find("busy=3")!=std::string::npos && !saved.received);
         }
     }
     EcIO io={};
     assert(!io.write(Thena::ecEngine,0x604,1) && !io.write(Thena::ecEngine,0x604,6));
     assert(!io.write(Thena::ecEngine,0x614,0) && !io.write(Thena::ecEngine,0x618,~0u));
-    assert(!io.write(Thena::ecEngine,0x700,0x20fb) && !io.write(Thena::engine,0x604,4));
-    puts("PASS real EC launch, deferred init, 3-busy latch and write permissions");
+    assert(!io.write(Thena::ecEngine,0x700,0x20fb) && !io.write(Thena::ecEngine,0x700,0x020220fb));
+    assert(!io.write(Thena::ecEngine,0x700,1051) && !io.write(Thena::engine,0x604,4));
+    assert(!io.write(Thena::votes,0x20,0x7c0) && io.write(Thena::votes,0x20,0x8102afd0));
+    puts("PASS default active EC worker, observe read-only mode, 3-busy latch and strict write whitelist");
 }
