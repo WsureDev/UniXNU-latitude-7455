@@ -4,6 +4,7 @@
 // Dedicated, contiguous exFAT file. Blocks 0 and 1048575 are immutable anchors.
 // A record is committed by its header, after the payload has reached media.
 // Never reuse space or quietly reset a damaged or foreign journal.
+extern "C" uint64_t xhci_now_us(void);
 bool yogaJournalOpen(bool &enabled);
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count);
 
@@ -19,7 +20,7 @@ struct YogaDataJournal {
     static_assert(sizeof(Header) == 88, "journal format");
     static constexpr unsigned end = 1048575, chunk = 65536, allocation = chunk + 8192;
     uint8_t *stage = nullptr;
-    uint32_t cursor = 1;
+    uint32_t cursor = 1, reads = 0, records = 0, prefetch = 0;
     bool enabled = false, failed = false;
 
     struct Span {
@@ -44,7 +45,12 @@ struct YogaDataJournal {
 
     template<class Seed>
     bool open(Seed &disk, YogaDataOverlay &cow, const uint8_t id[32]) {
+        const uint64_t start=xhci_now_us();
         const bool ok=restore(disk,cow,id);
+        // Count journal body READs (including the terminator), excluding the two anchors.
+        printf("Yoga Data: mode=%s replay_ms=%llu records=%u blocks=%u reads=%u prefetch=%u rc=%s\n",
+               enabled || !ok ? "persistent" : "volatile",
+               (unsigned long long)((xhci_now_us()-start)/1000),records,cursor-1,reads,prefetch,ok?"0":"err");
         dellDataStatus(ok ? (enabled ? 2u : 1u) : 3u,cursor);
         return ok;
     }
@@ -55,10 +61,42 @@ struct YogaDataJournal {
         if (!enabled) return true;
         stage = static_cast<uint8_t *>(IOMallocZero(allocation));
         if (!stage) return false;
+        // One forward-only cache, freed even on corruption or transport failure.
+        struct Window {
+            uint8_t *buf = static_cast<uint8_t *>(IOMallocZero(chunk));
+            uint32_t base = 0, count = 0;
+            ~Window() { if (buf) IOFree(buf, chunk); }
+        } cache;
+        if (cache.buf) prefetch = chunk / 4096;
+        auto readBlocks = [&](uint32_t block, uint8_t *dst, uint32_t count) {
+            while (count) {
+                if (!prefetch) {
+                    ++reads;
+                    if (!yogaJournalIO(false,block++,dst,1)) return false;
+                    dst += 4096;
+                    --count;
+                    continue;
+                }
+                if (block < cache.base || block >= cache.base + cache.count) {
+                    cache.base = block;
+                    cache.count = end-block < prefetch ? end-block : prefetch;
+                    ++reads;
+                    // A failed bulk command can still own a pending xHCI TRB.
+                    if (!yogaJournalIO(false,block,cache.buf,cache.count)) return false;
+                }
+                const unsigned offset = block-cache.base;
+                const unsigned n = count < cache.count-offset ? count : cache.count-offset;
+                memcpy(dst,cache.buf+4096*offset,n*4096);
+                dst += n*4096;
+                count -= n;
+                block += n;
+            }
+            return true;
+        };
         bool oom = false;
         Span bytes{stage + 4096};
         while (cursor < end) {
-            if (!yogaJournalIO(false, cursor, stage, 1)) return false;
+            if (!readBlocks(cursor, stage, 1)) return false;
             unsigned i = 0;
             while (i < 4096 && !stage[i]) ++i;
             if (i == 4096) break;
@@ -69,11 +107,12 @@ struct YogaDataJournal {
                 h.offset >= disk.bytes || h.length > disk.bytes - h.offset ||
                 (h.offset | h.length) % 512) return false;
             const unsigned pages = (h.length + 4095) / 4096;
-            if (pages >= end - cursor || !yogaJournalIO(false, cursor + 1, bytes.p, pages)) return false;
+            if (pages >= end - cursor || !readBlocks(cursor + 1, bytes.p, pages)) return false;
             uint8_t digest[32];
             hash(h, digest);
             if (memcmp(digest, h.digest, 32) ||
                 cow.transfer(disk, &bytes, true, h.offset, h.length, oom) != h.length) return false;
+            ++records;
             cursor += 1 + pages;
         }
         return true;

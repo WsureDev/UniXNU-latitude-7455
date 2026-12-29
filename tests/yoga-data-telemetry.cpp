@@ -46,15 +46,16 @@ static void SHA256_Update(SHA256_CTX *c, const void *p, size_t n) {
     for (size_t i = 0; i < n; ++i) c->x = 33 * c->x + static_cast<const uint8_t *>(p)[i];
 }
 static void SHA256_Final(uint8_t *p, SHA256_CTX *c) { memset(p, 0, 32); memcpy(p, c, 4); }
+extern "C" uint64_t xhci_now_us() { return 0; }
 #include "YogaDataJournal.h"
-static uint8_t disk[32][4096];
+static uint8_t disk[64][4096];
 static int fail = -1;
 static unsigned statusMode,statusCursor;
 static bool persist=true;
 void dellDataStatus(unsigned mode,unsigned cursor) {statusMode=mode;statusCursor=cursor;}
 bool yogaJournalOpen(bool &enabled) { enabled = persist; return true; }
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *p, uint32_t n) {
-    assert(block && n && n <= 16 && block + n <= 32);
+    assert(block && n && n <= 16 && block + n <= 64);
     if (write && int(block) == fail) return false;
     if (write) memcpy(disk[block], p, n * 4096);
     else memcpy(p, disk[block], n * 4096);
