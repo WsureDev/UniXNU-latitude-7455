@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include <cassert>
+#include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
+static bool denyCache;
 static int budget = 100, allocated;
 static void *IOMallocZero(size_t n) {
-    if (!budget) return nullptr;
+    if (!budget || (denyCache && n==65536)) return nullptr;
     --budget; ++allocated;
     return calloc(1, n);
 }
@@ -50,16 +52,51 @@ extern "C" uint64_t xhci_now_us() { return 0; }
 #include "YogaDataJournal.h"
 static uint8_t disk[64][4096];
 static int fail = -1;
+static unsigned readCount, failRead;
 static unsigned statusMode,statusCursor;
 static bool persist=true;
 void dellDataStatus(unsigned mode,unsigned cursor) {statusMode=mode;statusCursor=cursor;}
 bool yogaJournalOpen(bool &enabled) { enabled = persist; return true; }
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *p, uint32_t n) {
-    assert(block && n && n <= 16 && block + n <= 64);
+    assert(block && n && n<=16);
+    if (!write && ++readCount==failRead) return false;
+    if (block==YogaDataJournal::end-3) {
+        assert(n==3 && !write); memset(p,0,3*4096); return true;
+    }
+    assert(block+n<=64);
     if (write && int(block) == fail) return false;
     if (write) memcpy(disk[block], p, n * 4096);
     else memcpy(p, disk[block], n * 4096);
     return true;
+}
+
+static void prefetchTests() {
+    Seed seed={}; YogaDataOverlay cow; uint8_t id[32]={};
+    memset(disk,0,sizeof disk); budget=1000;
+    YogaDataJournal writer;
+    assert(writer.open(seed,cow,id));
+    uint8_t body[65536]; memset(body,9,sizeof body);
+    YogaDataJournal::Span data{body}; bool oom=false;
+    assert(writer.transfer(seed,cow,id,&data,true,0,sizeof body,oom)==sizeof body);
+    writer.clear(); cow.clear();
+    auto replay=[&](bool expected,unsigned calls) {
+        readCount=0; YogaDataJournal j;
+        assert(j.open(seed,cow,id)==expected && j.reads==calls && calls==readCount);
+        if(expected) assert(j.records==1 && j.cursor==18);
+        cow.clear(); j.clear(); assert(!allocated);
+    };
+    replay(true,2);
+    denyCache=true; replay(true,18); denyCache=false;
+    failRead=1; replay(false,1); failRead=2; replay(false,2); failRead=0;
+    for(unsigned byte : {0u,8u,13u,18u,24u,56u}) {
+        disk[1][byte]^=1;
+        readCount=0; YogaDataJournal j;
+        assert(!j.open(seed,cow,id)); cow.clear();j.clear();
+        disk[1][byte]^=1;
+    }
+    YogaDataJournal last; last.cursor=last.end-3;
+    assert(last.open(seed,cow,id) && last.reads==1);last.clear();
+    memset(disk,0,sizeof disk);assert(!allocated);
 }
 
 static void journalTests() {
@@ -607,7 +644,7 @@ int main() {
     assert(!YogaAdreno::registerAddress(0x03d00000, 1, addr));
     assert(!YogaAdreno::registerAddress(0, 0, addr));
     assert(!strcmp(YogaAdreno::probe([](const char *, uint32_t &) { return false; }), "chip-id"));
-    cacheTests(); journalTests(); setupRecoveryTests(); gpuBringupTests();
+    cacheTests(); prefetchTests(); journalTests(); setupRecoveryTests(); gpuBringupTests();
     puts("Journal recovery, cache, GPU bringup and governor PASS");
     Seed seed;
     memset(seed.first, 42, 4096);

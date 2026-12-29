@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+#include <cassert>
+#include <cstdio>
+static unsigned step,finishes,refs,attached;
+struct Service {
+    static Service *fromPath(const char *,int) { return new Service; }
+    Service(){++refs;}
+    void release(){assert(refs);--refs;delete this;}
+    bool getProperty(const char *) {return step>0;}
+    bool init(){return step>2;}
+    bool attach(Service*) {if(step<=3)return false;++attached;return true;}
+    void detach(Service*){assert(attached);--attached;}
+    bool start(Service*){return step>4;}
+};
+using NativeUfsBlock=Service;
+using IORegistryEntry=Service;
+using IOService=Service;
+struct OSMetaClass {static Service *allocClassWithName(const char*){return step>1?new Service:nullptr;}};
+#define OSSafeReleaseNULL(p) (p)->release()
+#define OSDynamicCast(t,p) (p)
+constexpr int gIODTPlane=0,kIOReturnNotReady=-1;
+bool yoga_data_finished(bool started){assert(started==(step>4));++finishes;return started;}
+// SERVICE
+static Service *gPendingProvider,*gPendingDevice[4];
+static unsigned gPending;
+static bool gPendingAttached[4];
+bool yogaAllowPublish(){return false;}
+struct {int result;} gRootDiagnostic;
+void rootDiagnosticFailure(const char*){}
+using wait_result_t=int;
+// UNWIND
+int main(){
+    for(step=0;step<=5;step++){
+        start_data_disk(nullptr);
+        assert(!refs && finishes==step+1 && attached==(step==5));
+    }
+    attached=0;
+    gPendingProvider=new Service;
+    for(;gPending<4;++gPending){
+        gPendingDevice[gPending]=new Service;
+        gPendingAttached[gPending]=gPending%2;
+        attached+=gPending%2;
+    }
+    publishThread(nullptr,0);
+    assert(!gPending && !refs && !attached);
+    puts("PASS generated seed/init/attach/start and unpublished ref balance");
+}

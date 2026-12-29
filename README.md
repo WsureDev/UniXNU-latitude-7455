@@ -783,3 +783,57 @@ cat /sys/class/power_supply/BAT*/uevent > battery.txt 2>/dev/null
 - Stage 1 只从**外置 USB** 的 FAT32 ESP 引导，不触碰内置 NVMe、不修改 Windows 引导项。
 - 仓库不包含任何 Apple、Qualcomm 或戴尔的专有二进制；macOS 镜像由 CI 按官方公开渠道拉取，
   固件由贡献者自备。
+
+## Latitude 7455 · Data replay and optional EC observation
+
+Hardware: NOT RUN for this revision. Source: owner's Windows DSDT, 291448 bytes,
+SHA-256 411b494392326b9934edbd112292747331189c4fa522b2610824bf97d06fdf0a,
+and the owner's d305380 snapshot 1313. The root publisher stopped at window 1
+at 37.693 s after SystemOS was published at 7.391 s. Data started at 63.926 s.
+The 56.53 s interval only bounds replay. The deadline was reached at 186.857 s,
+peak 56.3 C. The earlier power-off in Setup remains unexplained.
+
+Setup reuses the 4 GiB journal. Temporary omits persistence. Journal reads
+look ahead 16 blocks, fall back to one only on cache allocation failure and
+stop on transfer or integrity failure. reads counts journal body requests
+including the terminator, excluding both anchors. The absolute 120 s Data
+budget begins at bench entry. Only a started Data service in the expected
+mode releases ISC and the signed root windows. The 30 s per-window checks
+remain. First picture budget 180 s, then 900 s from first copy, 65 C guard,
+5 ms acquisition including retries. Desktop thermal emergencies skip USB sync.
+
+Only Observe adds thena-rfan=1. Setup and Temporary never map SE5 or its pins.
+SE0 keyboard and pad still use their original shared GCC resources. After all
+root volumes are ready, one low-priority worker checks GPIO20/21, existing
+clocks, protocol, timing, IRQ and FIFO state. Unknown configurations block
+the query. The 0x3b query writes FB 22 00 followed by a repeated start and a
+three-byte read at most once per second. No clock, mux, temperature or speed
+configuration. Experimental/Unconfirmed selector 0. rx_valid describes fresh
+transport bytes only, including an all-zero reply. FAN1 mapping and units are
+unverified. valid, rpm and peak stay zero. Never infer airflow or adjust
+protection from these fields.
+
+DSDT 0x1b5 contains FNTR 0x0705, SDFE=0x88, PSUB=CRD08380. FAN1 is exposed,
+FAN2 disabled. TZ98 initializes TAC0 to 3390 decikelvin (65.85 C) on its
+first matching _STA path and allows later changes. This does not establish
+autonomous fan behavior. TZ39..41 have disabled _STA paths, TZ42..45 were
+references only in this dump. TZ71..77 set channels 02..08, and SYNB=0x0a
+disables TZ77. FECI passes Arg3 through function FF01 to STMP. Channel 01 for
+SoC Tj is plausible but Arg3[1] is supplied externally. RFAN at 0x35583 has
+no AML caller here. EF02 arguments 0x11/0x12 belong to a separate path.
+
+Observe accepts a quiet polling controller even when M_IRQ_EN is zero.
+The 0x2b20e I2C6.CLKD entry specifies 7/26/10/11 (div/cycle/high/low).
+The Linux 19.2 MHz profile uses 7/26/10/12. The accepted 8/24/7/10 and
+8/24/7/12 candidates are unverified on SE5. Snapshot 1313 reports SE0
+2/24/7/10. That 400 kHz profile is rejected. FIFO depths above 64 block.
+IRQ 0x08000081 is a normal receive completion in the SE0 traces. During
+STOP_STRETCH only the master completion and TX drain gate the repeated
+start. Status bit 12 indicates secondary activity. It cannot establish
+the electrical SCL level. Recovery uses bounded master cancel then abort
+only with an active matching command and no evidence of overrun. A failed
+recovery disables further observations. Neither a successful register
+check nor the host simulations prove physical bus release or fan operation.
+Three successive busy checks disable the worker. A transient busy check
+defers the init row. The stop row records the reason and command controls
+(4 cancel, 2 abort, 6 both). This path never changes the thermal policy.

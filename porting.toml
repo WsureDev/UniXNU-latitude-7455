@@ -190,6 +190,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "Snapshot 1313 stopped at window 1 at 37.693 s. Data started at 63.926 s, deadline 186.857 s, peak 56.3 C. Test 16-block replay and 120 s Data gate.",
     "691d9f9. Mode 2 opened at 1 and reached 344282. Windows independently verified 27992 contiguous commits with 1295519744 payload bytes, next block 344282 and 2884784128 remaining bytes. Page recovery is unverified.",
     "d305380. Require matching anchors, extent, physical read-back and committed prefix. Tests rejected missing, moved, rewound and damaged fixtures.",
     "The 8e97d4c console reported journal enabled=0 next=1 and durable=0. Its Data writes were volatile. The owner authorized an additional 4 GiB file on this specific USB enclosure with temporary fallback.",
@@ -225,6 +226,7 @@ next_action = [
     "Check both anchors, mode 2 and the opening cursor against 344282. Observe retained selections. Do not reset or recreate a failed file."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Owner d305380 snapshot 1313 on Latitude 7455", result = "Snapshot 1313 stopped at window 1 at 37.693 s. Data started at 63.926 s, deadline 186.857 s, peak 56.3 C. Test 16-block replay and 120 s Data gate." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "Mode 2 opened at 1 and reached 344282. Windows independently verified 27992 contiguous commits with 1295519744 payload bytes, next block 344282 and 2884784128 remaining bytes. Page recovery is unverified." },
     { kind = "host", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Local MM1 build, NAS and MM1 host tests, Windows simulation and read-only preflight", result = "Require matching anchors, extent, physical read-back and committed prefix. Tests rejected missing, moved, rewound and damaged fixtures." },
     { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "45352 root reads, 847384576 bytes, 1646 Data reads and 4536 writes without reported IO failures. These writes did not constitute persistent setup." },
@@ -473,6 +475,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "DSDT FNTR 0x0705 exposes FAN1. TZ98 initial 65.85 C trip can change. FF01 forwards Arg3. RFAN(0) has no confirmed FAN1 mapping or unit. Only thena-rfan=1 enables experimental raw reads after roots. I2C6 CLKD 7/26/10/11. SE0 IRQ 08000081. Recovery requires matching active master. Three busy skips latch off. No thermal feed.",
     "691d9f9. Automatic power-off with LED out at language or region selection. No unusual heat felt, fan unknown. 583 checks, peak 61.8 C, last two 59.4 and 60.2 C. Last status run at 114205 ms, deadline 961106 ms. No terminal reason recorded.",
     "d305380. Retain 50-point, 5 ms, 65 C protection and existing deadline. Record bank peaks, warm checks and maximum rise. No EC, PMIC or fan changes.",
     "Trial 871 last committed at 111716 ms in run. Peak 64.2 C, last monitor readings 63.8 then 61.0 C, six checks at or above 63 C. The owner reported automatic power-off with LED out, no unusual perceived heat and uncertain fan operation. No deadline, hot or sensor loss marker was durable.",
@@ -503,6 +506,7 @@ next_action = [
     "Check cooling in Windows first. One supervised cold test only. Compare bank peaks and rise with last status. Stop on abnormal heat or stalled input."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Owner Windows DSDT 411b494392326b9934edbd112292747331189c4fa522b2610824bf97d06fdf0a and local source review", result = "DSDT FNTR 0x0705 exposes FAN1. TZ98 initial 65.85 C trip can change. FF01 forwards Arg3. RFAN(0) has no confirmed FAN1 mapping or unit. Only thena-rfan=1 enables experimental raw reads after roots. I2C6 CLKD 7/26/10/11. SE0 IRQ 08000081. Recovery requires matching active master. Three busy skips latch off. No thermal feed." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "Automatic power-off with LED out at language or region selection. No unusual heat felt, fan unknown. 583 checks, peak 61.8 C, last two 59.4 and 60.2 C. Last status run at 114205 ms, deadline 961106 ms. No terminal reason recorded." },
     { kind = "host", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Local MM1 build, NAS and MM1 host tests, Windows simulation and read-only preflight", result = "Retain 50-point, 5 ms, 65 C protection and existing deadline. Record bank peaks, warm checks and maximum rise. No EC, PMIC or fan changes." },
     { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "571 checks with max acquisition 1253 us and maximum monitor gap 201169 us. Shutdown reason unknown. The earlier trial 737 did have a deadline marker." },
