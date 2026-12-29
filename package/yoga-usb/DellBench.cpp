@@ -713,6 +713,11 @@ extern "C" bool dell_snapshot_burst(void) {
     return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000) ||
            (ms>=108000 && ms<140000) || (ms<end && end-ms<=8000);
 }
+// Set once before storage starts. The first GOP copy cannot extend the Data budget.
+extern "C" uint64_t dell_bench_origin(void);
+extern "C" uint64_t dell_bench_origin(void) {
+    return Thena::until-uint64_t(Thena::runSeconds)*1000000;
+}
 extern "C" void dell_bench_start(void);
 extern "C" void dell_bench_start(void) { Thena::begin(); }
 extern "C" void dell_bench_status(void);

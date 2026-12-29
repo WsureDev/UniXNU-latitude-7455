@@ -137,12 +137,23 @@ def adapt_isc(native):
     return kIOReturnSuccess;
   }
   if (buffer->getDirection () != kIODirectionIn) {''')
+    native = replace(native, '  gPendingProvider->release ();  // Balanced with successful thread dispatch.',
+                     '''  if (attachedIsc && result.phase == UfsRootPhase::Complete) yogaRootsPublished ();
+  gPendingProvider->release ();  // Balanced with successful thread dispatch.''')
     return replace(native, 'static void publishThread (void *, wait_result_t)\n{', r'''static void publishThread (void *, wait_result_t)
 {
+  if (!yogaAllowPublish ()) {
+    while (gPending) discardPendingWindow (--gPending);
+    gRootDiagnostic.result = kIOReturnNotReady;
+    rootDiagnosticFailure ("Data not ready");
+    gPendingProvider->release ();
+    return;
+  }
   NativeUfsBlock *aux = OSTypeAlloc (NativeUfsBlock);
   const bool attached = aux && aux->init (static_cast<OSDictionary *> (nullptr)) &&
                         aux->configureIsc () && aux->attach (gPendingProvider);
-  if (attached && aux->start (gPendingProvider)) {
+  const bool attachedIsc = attached && aux->start (gPendingProvider);
+  if (attachedIsc) {
     IOLog ("Yoga ISC: published GPT, %u sparse pages, 64 MiB volatile overlay\n", YogaIscSeed::pages);
   } else {
     if (attached) aux->detach (gPendingProvider);
@@ -192,7 +203,7 @@ def adapt_ram_block(native):
                      '#include "SparseDisk.h"\n#include "YogaDataOverlay.h"\n#include "YogaDataJournal.h"')
     native = replace(native, '  bool isBig = false;', '  bool isBig = false;\n  YogaDataOverlay yogaData;\n  YogaDataJournal journal;')
     native = replace(native, '  memcpy(native_ram_block_seed_sha256,seedHash,32);',
-                     '''  if (isBig && !journal.open(big, yogaData, seedHash)) {
+                     '''  if (!isBig || !journal.open(big, yogaData, seedHash)) {
     printf("Yoga Data: journal rejected at block %u\\n", journal.cursor);
     return false;
   }
@@ -226,6 +237,19 @@ def adapt_runtime():
     runtime = runtime[:start] + runtime[end:]
     runtime = runtime[:runtime.index('    // The UFS log area exists from here on')] + '}\n'
     runtime = runtime.replace('"SourceStorage: UFS ', '"SourceStorage: Yoga USB ')
+    runtime = body(runtime, 'static void start_data_disk(', r'''    IORegistryEntry *map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
+    const bool seed = map && (map->getProperty("PackedRAMDisk") || map->getProperty("RAMDisk"));
+    OSSafeReleaseNULL(map);
+    IOService *disk = seed ? OSDynamicCast(IOService, OSMetaClass::allocClassWithName("NativeRamBlock")) : nullptr;
+    const bool attached = disk && disk->init() && disk->attach(provider);
+    const bool started = attached && disk->start(provider);
+    const bool ready = yoga_data_finished(started);
+    if (!started && attached) disk->detach(provider);
+    if (disk) disk->release();
+    if (ready) printf("SourceStorage: Data disk started\n");
+    else printf("SourceStorage: Data rejected seed=%u attached=%u started=%u\n",
+                unsigned(seed), unsigned(attached), unsigned(started));''')
+    runtime = 'extern "C" bool yoga_data_finished(bool);\n' + runtime
     # Keep the optional notification metaclass separate from mandatory storage.
     runtime = '''extern "C" void yoga_events_init(void) __asm__("__GLOBAL__sub_I_YogaKeyEvents.cpp");
 extern "C" void yoga_watchdog_init(void) __asm__("__GLOBAL__sub_I_YogaWatchdog.cpp");

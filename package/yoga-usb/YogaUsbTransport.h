@@ -17,3 +17,7 @@ void yogaSampleReport();
 uint64_t yogaWriterProgress();
 bool yogaCriticalPending();
 void yogaSampleProgress(uint64_t report, uint8_t phase);
+
+bool yogaAllowPublish();
+void yogaRootsPublished();
+bool yogaRootsReady();

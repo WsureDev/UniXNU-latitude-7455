@@ -2,6 +2,7 @@
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
 #include "YogaReadCache.h"
+#include "YogaDataGate.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -268,7 +269,32 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
 // takes an atomic summary. It never locks or reads the Data volume.
 // Bits 0..19 are the first free block. Bits 20..39 are the first free
 // block at open. 0 unexamined, 1 volatile, 2 journal active, 3 failed.
-namespace { uint64_t setupDataState; }
+namespace { uint64_t setupDataState; YogaDataGate dataGate; }
+extern "C" uint64_t dell_bench_origin(void);
+extern "C" bool yoga_data_finished(bool started);
+extern "C" bool yoga_data_finished(bool started)
+{
+    char lba[32]={}, id[64]={};
+    const bool address=PE_parse_boot_arg_str("yoga-data-lba",lba,sizeof lba);
+    const bool key=PE_parse_boot_arg_str("yoga-data-id",id,sizeof id);
+    const unsigned seen=unsigned(__atomic_load_n(&setupDataState,__ATOMIC_ACQUIRE)>>40);
+    return YogaDataGate::ready(dataGate.finish(dell_bench_origin(),xhci_now_us(),started,address,key,seen));
+}
+
+bool yogaAllowPublish()
+{
+    const uint64_t first=xhci_now_us(), origin=dell_bench_origin();
+    YogaDataGate::State state;
+    while ((state=dataGate.poll(origin,xhci_now_us()))==YogaDataGate::WAITING) IOSleep(10);
+    const bool ok=YogaDataGate::ready(state);
+    printf("NativeUfs: data_state=%s waited_ms=%llu publish=%u\n",YogaDataGate::name(state),
+           (unsigned long long)((xhci_now_us()-first)/1000),unsigned(ok));
+    return ok;
+}
+
+void yogaRootsPublished() { dataGate.published(); }
+bool yogaRootsReady() { return dataGate.complete(); }
+
 void dellDataStatus(unsigned mode,unsigned cursor);
 void dellDataStatus(unsigned mode,unsigned cursor)
 {
@@ -423,6 +449,8 @@ bool yogaJournalOpen(bool &enabled)
 
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count)
 {
+    // Stop an overdue replay at the next request boundary, never interrupt an in-flight DMA.
+    if (!write && dataGate.poll(dell_bench_origin(),xhci_now_us())==YogaDataGate::TIMED_OUT) return false;
     if (!journalSector || !block || !count || !data || block >= journalBlocks - 1 ||
         count > journalBlocks - 1 - block || count > YOGA_USB_READ_BYTES / 4096) return false;
     IOLockLock(ioLock);
