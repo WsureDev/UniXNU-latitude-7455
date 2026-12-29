@@ -292,7 +292,8 @@ bool yogaAllowPublish()
     return ok;
 }
 
-void yogaRootsPublished() { dataGate.published(); }
+void dellEcRootsReady();
+void yogaRootsPublished() { dataGate.published(); dellEcRootsReady(); }
 bool yogaRootsReady() { return dataGate.complete(); }
 
 void dellDataStatus(unsigned mode,unsigned cursor);

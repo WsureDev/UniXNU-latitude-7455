@@ -178,6 +178,8 @@ struct FakeHardware {
         return true;
     }
 };
+static void ecConfigure() {}
+static void ecStatus() {}
 #include "ThenaFixture.inc"
 
 static bool accept(unsigned port,const uint8_t *b,unsigned n) {

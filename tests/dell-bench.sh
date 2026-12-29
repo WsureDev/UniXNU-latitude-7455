@@ -20,6 +20,7 @@ for mode in true false;do
         /^static int32_t psci\(/ {copy=0;print "static int32_t psci(unsigned op,unsigned arg) { return fakePsci(op,arg); }";p++}
         /^\[\[noreturn\]\] static void off\(/ {copy=1}
         /__asm__ volatile\("wfi"/ {print "    __builtin_trap();";w++;next}
+        /^\/\/ EC worker implementation/ {copy=0}
         copy {print}
         END {if (mapn!=1 || m!=1 || p!=1 || w!=1) exit 1}
     ' "$src/DellBench.cpp" > "$work/ThenaFixture.inc"

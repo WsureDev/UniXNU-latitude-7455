@@ -3,6 +3,9 @@
 // the JMicron root and log region but before publishing the root media.
 #include "DellSensors.h"
 #include "DellGeni.h"
+#include "DellEc.h"
+#include "YogaUsbTransport.h"
+#include <pexpert/pexpert.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -17,6 +20,9 @@ extern "C" void dell_bootlog_row(const char *,unsigned);
 extern "C" void dell_hid_launch(void);
 extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
 
+extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
+static void ecStatus();
+static void ecConfigure();
 namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
@@ -304,6 +310,7 @@ static void status(const char *phase) {
     if (!shortCheck && load(monitoring)) {
         if (phase[0]=='r' || phase[0]=='d') {padStatus();setupStatus();coolingStatus(phase);}
         bridgeStatus();
+        ecStatus();
     }
     char line[224];
     int n=snprintf(line,sizeof line,
@@ -570,6 +577,7 @@ static void poll(Send send) {
 
 static void begin() {
     until=xhci_now_us()+uint64_t(runSeconds)*1000000;
+    ecConfigure();
     const int32_t features=psci(0x8400000a,0x84000008);
     // The Dell GOP can leave the last few console lines outside the visible
     // area around the handoff. Put the notice above the HID details as well.
@@ -723,4 +731,108 @@ extern "C" void dell_bench_start(void) { Thena::begin(); }
 extern "C" void dell_bench_status(void);
 extern "C" void dell_bench_status(void) {
     if (!Thena::load(Thena::stopping)) Thena::status("run");
+}
+
+// EC worker implementation. The monitor only snapshots atomics.
+namespace {
+using namespace Thena;
+struct EcIO : Mmio {
+    bool write(uint32_t base,unsigned reg,uint32_t value) {
+        if (base!=ecEngine) return false;
+        switch (reg) {
+        case 0x26c: case 0x270: if (value!=3) return false; break;
+        case 0x604: if (value!=4 && value!=2) return false; break;
+        case 0x618: if (!value || (value&~EcBus<EcIO>::clearable)) return false; break;
+        case 0x600:
+            if (value!=((1u<<27)|(0x3bu<<9)|4u) && value!=((2u<<27)|(0x3bu<<9))) return false;
+            break;
+        case 0x700: if (value!=0x22fb && value!=0xfb && value!=0x22 && value!=0) return false; break;
+        default: return false;
+        }
+        volatile uint32_t *p=at(base,reg);
+        uint64_t esr=0;
+        return p && yoga_safe_mmio_wr32(p,value,&esr);
+    }
+    void close() { while (used) pages[--used].map->release(); }
+};
+unsigned observe;
+EcSnapshot snapshot;
+
+void ecInit(const char *state,const char *why,const EcBus<EcIO> &b) {
+    char row[384];
+    const int n=snprintf(row,sizeof row,
+        "\nThena ec init=%s reason=%s pins=%x/%x vote=%x s5=%x parent=%x proto=%x clk=%x scl=%x irq=%x en=%x e1c=%x state=%x depth=%u/%u gran=%x tx=%x/%x rx=%x/%x width=%u\n",
+        state,why,b.mux[0],b.mux[1],b.vote,b.s5,b.parent,b.proto,b.clk,b.scl,b.irq,b.mask,
+        b.wrapper,b.state,b.txDepth,b.rxDepth,b.gran,b.tx0,b.tx1,b.rx0,b.rx1,b.width);
+    if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
+}
+void ecWorker(void *,wait_result_t) {
+    EcIO io={};
+    EcBus<EcIO> bus={};
+    EcReport v={};
+    bool initial=true;
+    while (!load(stopping) && !v.broken) {
+        EcResult result=bus.open(io);
+        const bool allowed=result==EcResult::Sample;
+        const char *why=bus.reason;
+        const unsigned before=bus.state;
+        unsigned bytes=0;
+        if (load(stopping)) break;
+        if (allowed) result=bus.query(bytes);
+        const uint64_t now=xhci_now_us();
+        v.record(result,bytes,now);
+        snapshot.publish(v);
+        if (initial && (result!=EcResult::Occupied || v.broken)) {
+            const bool ready=allowed && result!=EcResult::Occupied && result!=EcResult::Blocked;
+            const unsigned after=bus.state;
+            if (ready) bus.state=before;
+            ecInit(ready?"ok":"blocked",ready?why:bus.reason,bus);
+            bus.state=after;
+            initial=false;
+        }
+        if (v.broken) {
+            char row[160];
+            const int n=snprintf(row,sizeof row,
+                "\nThena ec stop reason=%s irq=%x state=%x controls=%x busy=%u\n",
+                bus.reason,bus.lastIrq,bus.state,bus.controls,v.busy);
+            if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
+            break;
+        }
+        // One second from completion, including after a skip. No catch-up burst.
+        do { IOSleep(1000); } while (!load(stopping) && xhci_now_us()-now<1000000);
+    }
+    io.close();
+    thread_terminate(current_thread());
+}
+}
+static void ecConfigure() {
+    char arg[16]={};
+    if (!Thena::shortCheck && PE_parse_boot_arg_str("thena-rfan",arg,sizeof arg) &&
+        arg[0]=='1' && !arg[1]) Thena::set(observe,1);
+    else ecInit("off","disabled",{});
+}
+void dellEcRootsReady();
+void dellEcRootsReady() {
+    if (!Thena::load(observe) || !yogaRootsReady() || Thena::load(Thena::stopping)) return;
+    thread_t t=nullptr;
+    if (kernel_thread_start_priority(ecWorker,nullptr,20,&t)!=KERN_SUCCESS) {
+        ecInit("blocked","thread",{});
+        return;
+    }
+    thread_deallocate(t);
+}
+static void ecStatus() {
+    if (!Thena::load(observe)) return;
+    Thena::EcReport v={};
+    if (!snapshot.copy(v)) return;
+    const uint64_t now=xhci_now_us();
+    const unsigned age=v.stamp && now>=v.stamp ? unsigned((now-v.stamp)/1000) : 0;
+    const bool fresh=v.fresh(now);
+    // Experimental/Unconfirmed selector 0. rx_valid describes transport only.
+    // No confirmed selector, units or calibration: RPM validity and peak stay zero.
+    char row[224];
+    int n=snprintf(row,sizeof row,
+        "\nThena ec sel=0 valid=0 rpm=0 peak=0 raw=%06x ok=%u err=%u age_ms=%u broken=%u rx_valid=%u\n",
+        fresh?v.raw:0u,v.ok,v.err,age,v.broken,unsigned(fresh));
+    if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
 }
