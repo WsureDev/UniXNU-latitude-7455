@@ -33,7 +33,18 @@ with tempfile.TemporaryDirectory() as tmp:
     m.adapt_runtime()
     ram = m.OUTPUT/'NativeRamBlock.cpp'
     ram.write_text(m.adapt_ram_block((up/'drivers/RamBlock/NativeRamBlock.cpp').read_text()))
-    ordered(ram,'if (!isBig || !journal.open(', 'return false;', 'native_ram_block_ready = 1;', 'registerService();')
+    ordered(ram,'#include <IOKit/storage/IOStorageProtocolCharacteristics.h>',
+            '#include <libkern/c++/OSBoolean.h>',
+            'if (!IOBlockStorageDevice::start(provider)) return false;',
+            'kIOPropertyInternalKey', 'kIOPropertyPhysicalInterconnectTypeVirtual',
+            'setProperty(kIOPropertyProtocolCharacteristicsKey, protocol)',
+            'setProperty("autodiskmount", kOSBooleanFalse)', 'if (!identified) return false;',
+            'if (!isBig || !journal.open(', 'return false;', 'native_ram_block_ready = 1;', 'registerService();')
+    ordered(m.OUTPUT/'NativeUfs.cpp','#include <libkern/c++/OSBoolean.h>',
+            'bool NativeUfsBlock::start (IOService *provider)',
+            'setProperty (kIOPropertyProtocolCharacteristicsKey, protocol) &&',
+            'setProperty ("autodiskmount", kOSBooleanFalse);',
+            'registerService ();')
     ordered(m.OUTPUT/'SourceStorage.cpp','const bool seed','disk->init()', 'disk->attach(provider)', 'disk->start(provider)',
             'yoga_data_finished(started)', 'disk->detach(provider)', 'disk->release()', 'storageDriver->start(provider)', 'start_data_disk(provider);')
     ordered(m.OUTPUT/'NativeUfs.cpp','static void publishThread (void *, wait_result_t)\n{','if (!yogaAllowPublish ())',

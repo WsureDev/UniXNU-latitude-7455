@@ -138,7 +138,7 @@ struct Hardware {
         }
         return true;
     }
-    void delay(unsigned t) { assert(t==10 || t==50 || t==100); }
+    void delay(unsigned t) { assert(t==10 || t==50 || t==100 || t==1000); }
 };
 
 int main() {
@@ -164,9 +164,21 @@ int main() {
         assert(b.open(h)==EcResult::Sample);
         assert(b.added==0x3c0u && (b.vote&0x83c0u)==0x83c0u);
         assert(b.clk==0x71u && b.scl==0xa02c1au && b.wrapper==0x10u && b.width==4u);
-        // Active STMP(0x01, 684) + RFAN(0) cycle.
+        // Active STMP(0x01..0x07) + boardTempDC curve + RFAN(0) cycle.
+        static_assert(EcBus<Hardware>::boardTempDC(200)==250);
+        static_assert(EcBus<Hardware>::boardTempDC(450)==370);
+        static_assert(EcBus<Hardware>::boardTempDC(540)==520);
+        static_assert(EcBus<Hardware>::boardTempDC(600)==620);
+        static_assert(EcBus<Hardware>::boardTempDC(684)==662);
+        static_assert(EcBus<Hardware>::boardTempDC(850)==720);
+        assert(b.sendTempChannel(0,684)==EcResult::Invalid && b.sendTempChannel(8,684)==EcResult::Invalid);
         assert(b.sendTemp(684)==EcResult::Sample);
         assert(h.tx.size()==2 && h.tx[0]==0x020120fbu && h.tx[1]==684u);
+        for (unsigned ch=2; ch<=7; ++ch) {
+            b.rearm();
+            assert(b.sendTempChannel(ch,662)==EcResult::Sample);
+            assert(h.tx[h.tx.size()-2]==(0x020020fbu|(ch<<16)) && h.tx.back()==662u);
+        }
         b.rearm();
         unsigned data=0;
         assert(b.query(data)==EcResult::Sample && data==0x02100eu);

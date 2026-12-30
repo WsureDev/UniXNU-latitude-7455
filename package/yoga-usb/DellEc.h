@@ -4,8 +4,9 @@
 
 namespace Thena {
 // Dell EC I2C6 on QUP0 SE5 (0x00b94000, slave 0x3b), isolated from SE0 HID.
-// DSDT STMP (0x354db) writes {0xFB, 0x20, id, 0x02, lo, hi} to RB20; only
-// real TSENS SoC Tj (channel 0x01, clamped 20.0..105.0 C) is ever sent.
+// DSDT STMP (0x354db) writes {0xFB, 0x20, id, 0x02, lo, hi} to RB20 in 0.1 C:
+// channel 0x01 (FECI) carries real TSENS SoC Tj (clamped 20.0..105.0 C) and
+// channels 0x02..0x07 (TZ71..TZ76 active on SYNB=0x0A) carry boardTempDC().
 // DSDT RFAN (0x35583) writes {0xFB, 0x22, 0x00} with repeated-start 3-byte
 // read on RB22 and decodes uint16_t((rx[2] << 8) | rx[1]), 0xFFFF sentinel.
 constexpr uint32_t ecEngine=0x00b94000;
@@ -15,7 +16,8 @@ enum class EcResult { Sample, Invalid, Blocked, Occupied, Fatal };
 struct EcReport {
     unsigned mode, ok, err, streak, stmpOk, stmpErr, stmpStreak, socDC;
     unsigned busy, raw, rpm, peak, valid, broken, received;
-    unsigned rfanDisabled, stmpDisabled;
+    unsigned rfanDisabled, stmpDisabled, auxDisabledMask;
+    uint8_t auxStreak[8];
     uint64_t stamp, lastOkUs;
 
     static unsigned decodeFanWord(unsigned bytes) {
@@ -48,6 +50,23 @@ struct EcReport {
                 stmpDisabled=1;
                 if (rfanDisabled) broken=1;
             }
+        } else {
+            ++stmpErr;
+            broken=1;
+        }
+    }
+    void recordAuxTemp(unsigned channel,EcResult result,uint64_t now) {
+        if (channel<2u || channel>7u) return;
+        if (result==EcResult::Occupied) {
+            if (++busy>=3) broken=1;
+            return;
+        }
+        busy=0;
+        if (result==EcResult::Sample) {
+            auxStreak[channel]=0;
+            lastOkUs=now;
+        } else if (result==EcResult::Invalid) {
+            if (++auxStreak[channel]>=3) auxDisabledMask|=1u<<channel;
         } else {
             ++stmpErr;
             broken=1;
@@ -148,6 +167,14 @@ template<class Io> struct EcBus {
     unsigned mux[2], vote, added, s5, parent, proto, clk, scl, irq, mask, gran, tx0,tx1,rx0,rx1,width;
     static constexpr unsigned nack=1u<<10, done=1u, failure=8u, addr=0x3bu<<9;
     static constexpr unsigned dsdtClk=0x71u, dsdtScl=0xa02c1au;
+    static constexpr unsigned stmpPrimaryChannel=0x01u, stmpAuxFirst=0x02u, stmpAuxLast=0x07u;
+
+    static constexpr unsigned boardTempDC(unsigned socDC) {
+        if (socDC<=450u) return socDC>330u ? socDC-80u : 250u;
+        if (socDC<600u) return 370u + ((socDC-450u)*5u)/3u;
+        const unsigned high=620u + (socDC-600u)/2u;
+        return high>720u ? 720u : high;
+    }
 
     EcResult stop(const char *why,EcResult kind=EcResult::Fatal) { reason=why; return kind; }
     bool rd(unsigned reg,unsigned &v) { return io->read(ecEngine,reg,v); }
@@ -326,9 +353,9 @@ template<class Io> struct EcBus {
         }
         return true;
     }
-    EcResult writeStmp(unsigned tempDC) {
+    EcResult writeStmp(unsigned channel,unsigned tempDC) {
         const unsigned command=(1u<<27)|addr;
-        const uint8_t payload[6]={0xfbu,0x20u,0x01u,0x02u,uint8_t(tempDC&0xffu),uint8_t((tempDC>>8)&0xffu)};
+        const uint8_t payload[6]={0xfbu,0x20u,uint8_t(channel),0x02u,uint8_t(tempDC&0xffu),uint8_t((tempDC>>8)&0xffu)};
         if (!io->write(ecEngine,0x26c,6) || !io->write(ecEngine,0x600,command)) return stop("mmio");
         issued=command;
         if (!pushTx(payload,6)) return stop("mmio");
@@ -346,22 +373,26 @@ template<class Io> struct EcBus {
         }
         return stop("timeout");
     }
-    EcResult sendTemp(unsigned tempDC) {
+    EcResult sendTempChannel(unsigned channel,unsigned tempDC) {
         issued=lastIrq=controls=0;
-        if (tempDC<200 || tempDC>1050) return stop("range",EcResult::Invalid);
+        if (channel<stmpPrimaryChannel || channel>stmpAuxLast || tempDC<200 || tempDC>1050)
+            return stop("range",EcResult::Invalid);
         if (!armed) return stop("closed");
         armed=false;
         bool free;
         if (!idle(free) || !quietIrq(irq)) return stop("mmio");
         if (!free) return stop("busy",EcResult::Occupied);
         if (irq & ~rxBenign) return stop("irq",EcResult::Blocked);
-        EcResult result=writeStmp(tempDC);
+        EcResult result=writeStmp(channel,tempDC);
         if (result!=EcResult::Sample) {
             if (issued && !recover()) return stop("unclean");
             if (controls || (lastIrq&(errors&~(nack|failure)))) result=EcResult::Fatal;
         }
         issued=0;
         return result;
+    }
+    EcResult sendTemp(unsigned tempDC) {
+        return sendTempChannel(stmpPrimaryChannel,tempDC);
     }
     EcResult phase(bool read,unsigned &bytes) {
         const unsigned command=((read?2u:1u)<<27)|addr|(read?0u:4u);

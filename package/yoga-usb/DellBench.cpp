@@ -750,6 +750,11 @@ extern "C" void dell_bench_status(void) {
 namespace {
 using namespace Thena;
 struct EcIO : Mmio {
+    static constexpr bool validStmpHeader(uint32_t value) {
+        const unsigned ch=(value>>16)&0xffu;
+        return (value&0xff00ffffu)==0x020020fbu &&
+               ch>=EcBus<EcIO>::stmpPrimaryChannel && ch<=EcBus<EcIO>::stmpAuxLast;
+    }
     bool write(uint32_t base,unsigned reg,uint32_t value) {
         if (base==votes) {
             if (reg!=0x20 || (value&0x83c0u)!=0x83c0u) return false;
@@ -775,7 +780,7 @@ struct EcIO : Mmio {
                 value!=((2u<<27)|(0x3bu<<9))) return false;
             break;
         case 0x700:
-            if (value!=0x22fbu && value!=0x020120fbu &&
+            if (value!=0x22fbu && !validStmpHeader(value) &&
                 !(value>=200u && value<=1050u) && value>0xffu) return false;
             break;
         default: return false;
@@ -829,10 +834,25 @@ void ecWorker(void *,wait_result_t) {
                 didTemp=true;
                 if (tr==EcResult::Occupied) stepBusy=true;
                 else if (tr==EcResult::Blocked) stepBlocked=true;
+                else if (tr==EcResult::Sample) {
+                    const unsigned auxDC=EcBus<EcIO>::boardTempDC(clamped);
+                    for (unsigned ch=EcBus<EcIO>::stmpAuxFirst;
+                         ch<=EcBus<EcIO>::stmpAuxLast && !load(stopping) && !v.broken && !stepBusy && !stepBlocked;
+                         ++ch) {
+                        if (v.auxDisabledMask & (1u<<ch)) continue;
+                        io.delay(1000);
+                        bus.rearm();
+                        EcResult ar=bus.sendTempChannel(ch,auxDC);
+                        now=xhci_now_us();
+                        v.recordAuxTemp(ch,ar,now);
+                        if (ar==EcResult::Occupied) stepBusy=true;
+                        else if (ar==EcResult::Blocked) stepBlocked=true;
+                    }
+                }
             }
             if (!load(stopping) && !v.broken && !stepBusy && !stepBlocked && !v.rfanDisabled) {
                 if (didTemp) {
-                    io.delay(100);
+                    io.delay(1000);
                     bus.rearm();
                 }
                 unsigned bytes=0;

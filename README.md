@@ -825,6 +825,49 @@ Two issues blocked visible GUI entry and continuous 1 Hz EC updates in Snapshot
    idle-bus `RFAN(0)` failure in `Active` mode to `Invalid` so `STMP(0x01)`
    temperature updates continue uninterrupted.
 
+## Latitude 7455 · Snapshot 1807 GUI milestone, multi-channel EC fan control and DiskArbitration popup suppression
+
+Hardware: `f0a798f` verified on Latitude 7455 in Snapshot 1807 (2026-12-30).
+Persistent Data replay loaded 34,257 records (`485,841` blocks) in `55.64 s`
+(`rc=0`), post-replay `yoga_gpu_cx_probe()` brought up Adreno X1-85 at `63.16 s`,
+`AGXAccelerator` (`YogaAGXAcceleratorG16X`) attached at `67.35 s`, and
+`WindowServer` + macOS `Language Chooser` rendered `2,556` XR10 frames with `0`
+WindowServer exits, `18` keyboard events, `954` precision touchpad frames and
+`21,650` new durable `Setup Data` commits (`NextBlock=502142`).
+
+Two hardware issues surfaced in Snapshot 1807 and are resolved in this revision:
+
+1. **Multi-channel `STMP` (`0x01..0x07`) thermal feed for physical `FAN1` spin-up**:
+   In Snapshot 1807, QUP0 SE5 (`I2C6`, `0x00b94000`, slave `0x3b`) completed
+   `211/211` `STMP(0x01)` writes (`0` errors) and `211/211` `RFAN(0)` reads, yet
+   `RFAN(0)` returned `0xFFFF` (`0` RPM) and the physical fan stayed off until
+   TSENS hit the `80.0 C` 3-strike cutoff (`84.8 C`). Disassembly of Dell/Qualcomm
+   `qcpep8380.sys` (`0x4851cc..0x4852d4` and `0x1ac554..0x19fb48`) and BIOS 2.17.0
+   DSDT (`SYNB=0x0A`) showed that all six board/heatsink NTC thermistors
+   (`SYS_THERM1..6`, PMIC SID 1 ADC channels `0x4a, 0x4b, 0x44..0x47`) connect to
+   Qualcomm PMIC `ADC1`, not the EC; Windows feeds seven active `STMP` channels in
+   signed `0.1 C` (`FECI` `0x01` plus `TZ71..TZ76` `0x02..0x07`, while `TZ77`
+   `0x08` is absent on non-WWAN `SYNB=0x0A`). Leaving `0x02..0x07` at `0.0 C`
+   held Dell's multi-sensor fan table (`TZ98.TAC0 = 55.8/65.8 C`, `TZ32..TZ34 =
+   55.8..66.8 C`, `_CRT = 114.8 C`) in Fan-Off. `DellEc.h` and `DellBench.cpp`
+   now send real TSENS `SoC Tj` on `0x01` (`20.0..105.0 C`) plus `boardTempDC()`
+   (`25.0..72.0 C` ceiling) across `0x02..0x07` at 1 Hz with `1 ms` inter-frame
+   spacing and per-aux-channel 3-NACK isolation (`auxDisabledMask`).
+2. **`NativeRamBlock` `Internal` protocol metadata and `autodiskmount=false` on virtual boot disks**:
+   After selecting a language in `Language Chooser` (`gDAConsoleUser != NULL`),
+   `diskarbitrationd` displayed an unreadable/unrepairable disk format prompt:
+   `NativeRamBlock` (`disk0` -> `disk4s1` `Data`) lacked
+   `kIOPropertyProtocolCharacteristicsKey` (`Internal` / `Virtual Interface`),
+   and neither `NativeRamBlock` nor `NativeUfsBlock` set `"autodiskmount" =
+   kOSBooleanFalse`, causing `diskarbitrationd` to run `fsck_apfs` against
+   already-mounted R/W `Data` and `Yoga ISC` volumes (`exit 65` ->
+   `kDADiskStateRequireRepair`). `scripts/build-yoga-usb-storage.py` now publishes
+   `Internal` + `Virtual Interface` protocol characteristics and
+   `"autodiskmount" = kOSBooleanFalse` on both `NativeRamBlock` and
+   `NativeUfsBlock` before `registerService()`, keeping all seven early kernel /
+   `apfs_boot_util` mounts intact (`kDAMountPreferenceDefer = false`) while
+   suppressing `DiskArbitration` auto-mount repair dialogs.
+
 ## Latitude 7455 · Snapshot 1394 verification, 80 C guard and active SoC Tj EC feed
 
 Hardware: `3420c4f` verified on Latitude 7455 in Snapshot 1394 (2026-12-30).

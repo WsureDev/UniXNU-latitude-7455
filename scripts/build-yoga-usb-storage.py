@@ -168,7 +168,11 @@ def adapt_transport():
     for path in upstream.glob('*.h'):
         shutil.copyfile(path, OUTPUT / path.name)
     native = (upstream / 'NativeUfs.cpp').read_text()
-    native = '#include "YogaUsbTransport.h"\n' + native
+    native = '#include "YogaUsbTransport.h"\n#include <libkern/c++/OSBoolean.h>\n' + native
+    native = replace(native,
+                     '      setProperty (kIOPropertyProtocolCharacteristicsKey, protocol);',
+                     '      setProperty (kIOPropertyProtocolCharacteristicsKey, protocol) &&\n'
+                     '      setProperty ("autodiskmount", kOSBooleanFalse);')
     native = body(native, 'static bool hostBringUp (', '  return yogaUsbStart (why);')
     native = body(native, 'static unsigned storeMode (', '  return 0;')
     native = body(native, 'bool NativeUfs::start (', '''  unsigned enabled = 0;
@@ -199,8 +203,26 @@ def adapt_transport():
 
 
 def adapt_ram_block(native):
+    native = replace(native, '#include <IOKit/storage/IOStorageDeviceCharacteristics.h>',
+                     '#include <IOKit/storage/IOStorageDeviceCharacteristics.h>\n'
+                     '#include <IOKit/storage/IOStorageProtocolCharacteristics.h>\n'
+                     '#include <libkern/c++/OSBoolean.h>')
     native = replace(native, '#include "SparseDisk.h"',
                      '#include "SparseDisk.h"\n#include "YogaDataOverlay.h"\n#include "YogaDataJournal.h"')
+    native = replace(native, '  if (!IOBlockStorageDevice::start(provider)) return false;',
+                     '''  if (!IOBlockStorageDevice::start(provider)) return false;
+  OSDictionary *protocol = OSDictionary::withCapacity(2);
+  OSString *location = OSString::withCString(kIOPropertyInternalKey);
+  OSString *interconnect = OSString::withCString(kIOPropertyPhysicalInterconnectTypeVirtual);
+  const bool identified = protocol && location && interconnect &&
+      protocol->setObject(kIOPropertyPhysicalInterconnectLocationKey, location) &&
+      protocol->setObject(kIOPropertyPhysicalInterconnectTypeKey, interconnect) &&
+      setProperty(kIOPropertyProtocolCharacteristicsKey, protocol) &&
+      setProperty("autodiskmount", kOSBooleanFalse);
+  OSSafeReleaseNULL(interconnect);
+  OSSafeReleaseNULL(location);
+  OSSafeReleaseNULL(protocol);
+  if (!identified) return false;''')
     native = replace(native, '  bool isBig = false;', '  bool isBig = false;\n  YogaDataOverlay yogaData;\n  YogaDataJournal journal;')
     native = replace(native, '  memcpy(native_ram_block_seed_sha256,seedHash,32);',
                      '''  if (!isBig || !journal.open(big, yogaData, seedHash)) {
