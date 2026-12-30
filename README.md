@@ -1,6 +1,6 @@
 # UniXNU · Dell Latitude 7455 (macOS on Snapdragon X Elite)
 
-[![Stage 1 ESP](https://github.com/haol666/UniXNU-latitude-7455/actions/workflows/stage1-kernel.yml/badge.svg?branch=main)](../../actions/workflows/stage1-kernel.yml)
+[![Stage 1 ESP](https://github.com/WsureDev/UniXNU-latitude-7455/actions/workflows/stage1-kernel.yml/badge.svg?branch=main)](https://github.com/WsureDev/UniXNU-latitude-7455/actions/workflows/stage1-kernel.yml)
 
 Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device repository for the
 **Dell Latitude 7455** (Qualcomm Snapdragon X Elite `X1E-80-100`, Adreno X1-85), built on
@@ -11,7 +11,8 @@ Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device reposi
 原生 EL1 4KB 内核运行 macOS 27.3 的设备仓库。它与联想 Yoga Slim 7x（X1E-78-100）是同一颗
 hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd16 仓库。
 
-> **原硬盘盒直连左侧中间 USB-C**。`691d9f9 Setup` 在语言或地区选择页自动断电。已验证外置 Data 的写入，最高记录 61.8°C，关机原因与恢复进度待查。`d305380 Setup` 在 MM1 构建，改为直接限制显示队列放行，实机待测。
+> **目前仅限外置 USB-C 实验，散热仍是主要阻碍。** 机主用 `f0a798f` 回放外置 Data 后进入语言选择页，键盘和触摸板均有报告。快照 1807 记录到 84.8°C，风扇未转，触发热保护。
+> `8dc27b3` 已在 MM1 构建。多通道温度上报能否让风扇启动、磁盘修复弹窗是否消失，均待实机确认。详见[版本与实测记录](#机主复测与限时硬件检查)。
 > 旧版 `v0.1.0-stage1` 仍使用 Yoga 控制器地址。请勿用旧版工件判断本次修改是否生效。
 
 ## Hardware target
@@ -53,7 +54,7 @@ Board facts 的出处：主线 Linux
 - `latitude-7455-prelinked-kernel` — 预链接内核 + 绑定报告
 - `latitude-7455-usb-root-logs` — 构建日志
 
-上游公开包沿用 CI 流程。机主的本地设备试验使用预置工具链的 MM1，另行登记本地结果。
+机主另用 MM1 构建实机测试包。请按提交号区分本地包、GitHub Actions 工件和上游预发布包。
 
 ## 现在能不能安装？/ Can I install it now?
 
@@ -62,10 +63,12 @@ Board facts 的出处：主线 Linux
 | 能力 | 现在 | 说明 |
 | --- | --- | --- |
 | 外置 USB 引导试验 | 已在特定机器验证 | 机主本地分支使用左侧中间 USB-C 直连 JMicron 硬盘盒。上游预发布包使用不同控制器配置 |
-| 进入 macOS 图形设置 | `3a5926d` 上下键有效，`691d9f9` 到达语言或地区选择并写入 Data | 初始化完成、跨启动恢复和持续散热尚未验证 |
+| 外置 Data 跨启动回放 | `f0a798f` 在 55.64 秒内回放 34,257 条日志，挂载 7 个 APFS 卷 | 本轮新增 21,650 条提交，尚未确认安装助手能否恢复到相同页面 |
+| 进入 macOS 图形设置 | `f0a798f` 在语言选择页绘制 2,556 帧，WindowServer 未退出 | 记录到 18 次键盘事件和 954 份触摸板报告，未完成初始化 |
+| 风扇与散热 | 单通道温度写入和风扇读取各成功 211 次，风扇未转 | `RFAN(0)` 返回 `0xFFFF`，没有有效转速。多通道上报仍待验证 |
 | 安装至内置 NVMe 或日常使用 | 暂停 | 当前测试仅限外置盘，未验证完整输入和电源管理 |
 
-> Releases 里的 `v0.1.0-stage1` 是同一个包，免登录下载并长期保存，附 `SHA256SUMS`；Actions 工件绑定 macOS 27.3 `26C5035r`，**7 天后过期**。所有实验只碰外置 USB，内置盘与 Windows 引导项保持不动。
+> 上游 `v0.1.0-stage1` 与当前 USB-C 版本的控制器配置不同。Actions 工件绑定 macOS 27.3 `26C5035r`，**7 天后过期**。所有实验只碰外置 USB，内置盘与 Windows 引导项保持不动。
 
 ### 阶段 A — 只验证引导的上游流程
 
@@ -93,7 +96,8 @@ Board facts 的出处：主线 Linux
 换用左侧中间 USB-C 的扩展坞后，XNU 最后一屏显示 USB-A 的 port、speed 和 IO reads 都为 0。
 该扩展坞的读卡器在 Windows 属于 QCOM0C8C 的两级集线器，留待后续适配。
 
-机主随后报告 USB-A 不能触发硬盘盒引导。左侧中间 USB-C 直连 JMicron 时，机主录像 017
+机主随后报告 USB-A 不能触发硬盘盒引导。录像 017 对应独立的 USB-A 实验分支 `bb34e7c`，该版本未合入 USB-C 主线。
+左侧中间 USB-C 直连 JMicron 时，机主录像 017
 的 00:19 可见 F12 项，00:27 进入 UniXNU 的 `built-in configuration`，01:30 可见
 UEFI:NTFS 在旧分区查找 `efi\boot\bootaa64.efi` 返回 `[14] Not Found`。这轮没有看到 XNU。
 Windows 的同一台机器上，`pnputil /enum-devices /connected /class USB /properties /resources`
@@ -163,7 +167,7 @@ Windows 设备能力和本机 ACPI 表共同确认了下列输入设备。总线
 BIOS 2.17.0 将 `TZ98` 的主动散热设备关联到 `FECI`。EC 位于另一条总线 QUP0 SE5。
 12 月 25 日戴尔历史统计中的处理器风扇峰值为 4108 RPM，平均值为 2619 RPM。
 该记录不代表当前转速。主板热敏电阻的 Windows ADC 通道已确定，EC 端顺序仍未核实。
-限时诊断只读取 TSENS，不会下发 EC 温度、风扇曲线、PWM 或 PMIC 写入。真正的风扇控制尚未实现。
+早期限时诊断只读取 TSENS。自 `099c7a2` 起，Setup 和 Temporary 默认通过 SE5 向 EC 上报温度并读取风扇响应。实际转速和散热效果仍需独立核实。
 
 | Git 版本 | 行为 | 验证范围 |
 |---|---|---|
@@ -180,14 +184,18 @@ BIOS 2.17.0 将 `TZ98` 的主动散热设备关联到 `FECI`。EC 位于另一�
 | `3a5926d` | 减少重复转换和长等待时的重查，增加画面耗时统计 | 快照 870，语言页上下键有效，指针仍有延迟，到达测试时限 |
 | `8e97d4c` | 缩短活动时的轮询间隔并复用映射 | 快照 987，语言或地区页自动断电，未记录停止原因 |
 | `691d9f9` | 首次拷贝后最多 15 分钟，启用外置 Data 记录 | 快照 1110，进入语言或地区选择页后断电，已确认写入 |
-| `d305380` | 根据温度和输入直接限制显示队列，复用现有 Data | 已在 MM1 构建，实机待测 |
+| `d305380` | 根据温度和输入直接限制显示队列，复用现有 Data | 快照 1313，首个窗口等待结束时 Data 仍未就绪 |
+| `3420c4f` | 预读 64 KiB 日志并等待 Data 就绪 | 快照 1394，回放 27,992 条记录，启动 launchd 后约在开机第 73.5 秒断电 |
+| `099c7a2` | 调整热保护，单通道上报 SoC 温度并读取风扇响应 | 快照 1597，运行至 180.1 秒时限，Data 回放后未发布 AGXAccelerator |
+| `f0a798f` | Data 回放后重试 GPU 初始化，处理 SE5 残留接收中断 | 快照 1807，进入语言选择页，出现磁盘修复弹窗，风扇未转并触发热保护 |
+| `8dc27b3` | 增加六路估算温度上报，调整虚拟启动盘属性 | MM1 构建及产物校验通过，待实机复测 |
 
 `64d5aa9`、`224ff56`、`b61b22c`、`595ebf7`、`3a5926d` 和 `8e97d4c` 从外置根盘与日志区核对后的硬件检查开始计时，约 120 秒包含图形系统加载。必要测点缺失、无效或达到 65°C 时请求关机。
-65°C 是本次实验上限。温度精度和长时间散热仍未验证。暂停不限时桌面和内盘安装。
+65°C 是上述早期版本的实验上限。温度精度和长时间散热仍未验证。暂停不限时桌面和内盘安装。
 `691d9f9 Setup` 和 `d305380 Setup` 将初始化写入独立的外置 Data 文件，临时版仍写内存。使用专用测试密码，不要登录个人账户或存放资料。
 没有多指手势、媒体键或触摸屏支持。
 
-仅在冷却充分、散热正常时，按下文第 1110 份快照后的步骤做一次有人看守的限时图形验证。
+下文各版操作步骤仅对应当时的测试包。后续复测需记录所用版本、风扇实际状态、`Thena ec` 原始响应、温度峰值与最终停止原因，并核对语言选择后是否仍有磁盘修复弹窗。
 若发热异常、黑屏后电源灯持续亮或停滞，立即停止。不要反复重启。
 回来后仅提取快照编号、温度、状态与统计计数。成功提交报告不等于指针已移动。
 保留原始日志、固件、ACPI 表、磁盘身份和照片在机主设备，公开材料须去除标识。
@@ -650,7 +658,7 @@ MM1 对实际内核执行 41 项静态检查，实际引导解析器验证四个
 Windows 本机模拟测试覆盖复用现有记录、切换、回退及损坏拒绝。原盘只读预检时外置 EFI
 可用 919834624 字节，新文件约需 291 MiB，无需移除旧版。实机启动与持续运行待验证。
 
-**下一次仅做一次有人看守的启动验证**
+**历史测试步骤（仅适用于 `d305380` 与快照 1110 对应的外置盘）**
 
 1. 原硬盘盒直连左侧中间 USB-C，等待更新回执确认选中 `d305380` 及现有 Data。保留旧版。
 2. 充分冷却、确认 Windows 下风扇和出风正常后，从 F12 选择该外置盘，核对
@@ -661,6 +669,153 @@ Windows 本机模拟测试覆盖复用现有记录、切换、回退及损坏拒
 4. 对照 `Thena data` 模式 2 与启动时位置 344282、`Thena submit` 的放行和延后计数、
    `Thena heat` 和终止状态。回退到 `691d9f9 Setup` 复用同一份 Data，切换内核不会回滚设置。
    临时版不加载 Data。若发现记录损坏，停测并保留原文件。勿改内置盘和 Windows 启动项。
+
+#### Snapshot 1394 verification, 80 C guard and active SoC Tj EC feed
+
+Hardware: `3420c4f` verified on Latitude 7455 in Snapshot 1394 (2026-12-30).
+The 16-block Data journal prefetch and 120 s readiness gate replayed 27,992
+records (344,281 blocks) in 54,835 ms with 21,518 reads (`rc=0`). `NativeUfs`
+released `SystemOS`, `App` and `OS` after 54,879 ms, all three signed root
+volumes mounted within 0.31 s, `launchd` (`pid 1`) started at 62.647 s, and
+88 new journal records were durably committed through `NextBlock=344815`.
+
+During `launchd` startup (69.8..73.4 s), 87 daemons woke all 12 Oryon cores up
+to 3418 MHz on a warm boot (initial 50.7 C, reaching 60.6 C at 73.41 s before
+crossing the conservative 65.0 C single-sample cutoff below Dell's BIOS
+`TZ98._AC0 = 65.85 C` fan start trip point, with desktop log flush skipped).
+
+Commit `099c7a2` raised the desktop thermal backstop to 80.0 C sustained across
+three consecutive 200 ms checks (600 ms, immediate pre-desktop) and 85.0 C
+immediate, keeping the 5 ms 50-point TSENS acquisition window and flushing the
+bounded USB boot log (`yoga_bootlog_critical`) on thermal and sensor-loss stops
+to improve the chance of recording a shutdown reason.
+
+In `099c7a2`, Setup and Temporary enable the priority-20 QUP0 SE5 (`0x00b94000`,
+slave `0x3b`) worker by default at bench startup (`7.1 s`): it verifies GPIO
+20/21 (`func 1`) and 19.2 MHz TCXO unity parent, proactively votes `0x83c0` and
+programs DSDT `I2C6.CLKD` (`0x71 / 0xa02c1a`, 7/26/10/11) and `4x8` polled FIFO
+packing when uninitialized by UEFI, feeds real TSENS `SoC Tj` only via `STMP`
+channel `0x01` (`{0xFB, 0x20, 0x01, 0x02, lo, hi}`, clamped `20.0..105.0 C`,
+never fabricating board channels `0x02..0x08`), and reads `RFAN(0)` (`{0xFB,
+0x22, 0x00}` + 3-byte repeated-start read, decoding `uint16_t((rx[2]<<8)|rx[1])`
+with `0xFFFF` treated as non-fatal stopped/sentinel) at 1 Hz. `Observe`
+(`thena-rfan=1`) runs the same SE5 worker in read-only `RFAN(0)` mode without
+`STMP` writes; `thena-ec=0` disables all SE5 access.
+
+DSDT 0x1b5 contains FNTR 0x0705, SDFE=0x88, PSUB=CRD08380. FAN1 is exposed,
+FAN2 disabled. TZ98 initializes TAC0 to 3390 decikelvin (65.85 C) on its
+first matching _STA path and allows later changes. This does not establish
+autonomous fan behavior. TZ39..41 have disabled _STA paths, TZ42..45 were
+references only in this dump. TZ71..77 set channels 02..08, and SYNB=0x0a
+disables TZ77. FECI passes Arg3 through function FF01 to STMP. Channel 01 for
+SoC Tj is plausible but Arg3[1] is supplied externally. RFAN at 0x35583 has
+no AML caller here. EF02 arguments 0x11/0x12 belong to a separate path.
+
+Observe accepts a quiet polling controller even when M_IRQ_EN is zero.
+The 0x2b20e I2C6.CLKD entry specifies 7/26/10/11 (div/cycle/high/low).
+The Linux 19.2 MHz profile uses 7/26/10/12. The accepted 8/24/7/10 and
+8/24/7/12 candidates are unverified on SE5. Snapshot 1313 reports SE0
+2/24/7/10. That 400 kHz profile is rejected. FIFO depths above 64 block.
+IRQ 0x08000081 is a normal receive completion in the SE0 traces. During
+STOP_STRETCH only the master completion and TX drain gate the repeated
+start. Status bit 12 indicates secondary activity. It cannot establish
+the electrical SCL level. Recovery uses bounded master cancel then abort
+only with an active matching command and no evidence of overrun. A failed
+recovery disables further observations. Neither a successful register
+check nor the host simulations prove physical bus release or fan operation.
+Three successive busy checks disable the worker. A transient busy check
+defers the init row. The stop row records the reason and command controls
+(4 cancel, 2 abort, 6 both). This path never changes the thermal policy.
+
+#### Snapshot 1597 verification, post-replay Adreno/AGX bringup and SE5 RX IRQ handling
+
+Hardware: `099c7a2` verified on Latitude 7455 in Snapshot 1597 (2026-12-30).
+With the revised desktop thermal guard, the 73.5 s shutdown seen in Snapshot
+1394 did not recur in this run. Across the full 180.1 s boot
+with `launchd` and `mdworker_shared` driving all 12 Oryon cores to 3.42 GHz and
+committing 6,177 new Data journal records (`CommittedRecords=34257`,
+`NextBlock=388977`), TSENS peaked at `72.5 C` (`69.5/69.9/72.5/61.4 C`), settled
+around `65.8..66.6 C`, and durably committed `Thena deadline` with zero missed
+log saves. On real silicon QUP0 SE5 (`0x00b94000`, `pins=7/7`, `vote=0x8102afd0`,
+`s5=0x4000`, `parent=0x100001`, `proto=0x303`, `clk=0x71`, `scl=0xa02c1a`,
+`en=0x33c0007e`, `e1c=0`, `depth=16/32`, `4x8`), the first `STMP(0x01, 459)`
+(`45.9 C`) write succeeded (`stmp_ok=1, stmp_err=0`).
+
+Two issues blocked visible GUI entry and continuous 1 Hz EC updates in Snapshot
+1597. Commit `f0a798f` addressed both issues, as recorded in Snapshot 1807.
+
+1. **Post-replay Adreno X1-85 / `AGXAccelerator` readiness gate**:
+   `yogaSampleReport()` previously invoked `yoga_gpu_cx_probe()` only at
+   `current == 2` (`11.36 s`). When persistent Data replay runs (`54.96 s`,
+   finishing at `62.44 s`), `YogaAdrenoPlatform` (`yogaGpuReadyForProbe`),
+   `IOSurfaceRoot` and `NativeLegacyDisplay` (`IOMobileFramebuffer`) attach at
+   `62.45 s`, so `current == 2` returned early and never retried, leaving
+   `AGXAccelerator` unpublished (`WindowServer` timed out every 30.4 s with
+   `SIGABRT`). `yoga_gpu_cx_probe()` now returns `bool` gated on
+   `yogaGpuReadyForProbe`, `IOSurfaceRoot` and `IOMobileFramebuffer`, and
+   `yogaSampleReport()` retries on each tick from `report >= 2` until bringup
+   runs once (`~63.37 s` after persistent Data replay, 25 s before
+   `WindowServer` queries `AGXAccelerator`).
+2. **QUP0 SE5 RX completion status & non-destructive `RFAN(0)` handling**:
+   After `RFAN(0)`'s 3-byte read completed (`state=0`, FIFOs empty,
+   `controls=0`), `DellEc.h` required `SE_GENI_M_IRQ_STATUS (0x610) == 0` and
+   omitted bit 31 from `0x618` `clearable`, stopping with `reason=unclean
+   irq=8000081`. `DellEc.h` now includes bit 31 (`0x80000000`) in `clearable`,
+   permits benign idle RX status bits (`0x88000080`: `M_SEC_IRQ |
+   M_RX_FIFO_LAST | M_RX_IRQ`) once `M_CMD_DONE` and all error/control bits are
+   clear and both sequencers/FIFOs are idle, bounds 3-byte FIFO unpacking like
+   SE0 `DellGeni.h` when `RX_LAST` tail metadata is zero, and degrades any
+   idle-bus `RFAN(0)` failure in `Active` mode to `Invalid` so `STMP(0x01)`
+   temperature updates continue uninterrupted.
+
+#### Snapshot 1807 GUI milestone, multi-channel EC fan control and DiskArbitration popup suppression
+
+Hardware: `f0a798f` verified on Latitude 7455 in Snapshot 1807 (2026-12-30).
+Persistent Data replay loaded 34,257 records (`485,841` blocks) in `55.64 s`
+(`rc=0`), post-replay `yoga_gpu_cx_probe()` brought up Adreno X1-85 at `63.16 s`,
+`AGXAccelerator` (`YogaAGXAcceleratorG16X`) attached at `67.35 s`, and
+`WindowServer` + macOS `Language Chooser` rendered `2,556` XR10 frames with `0`
+WindowServer exits, `18` keyboard events, `954` precision touchpad frames and
+`21,650` new durable `Setup Data` commits (`NextBlock=502142`).
+
+Commit `8dc27b3` addresses two observations from Snapshot 1807. Both changes
+still need a hardware test.
+
+1. **Multi-channel `STMP` (`0x01..0x07`) thermal feed for physical `FAN1` spin-up**:
+   In Snapshot 1807, QUP0 SE5 (`I2C6`, `0x00b94000`, slave `0x3b`) completed
+   `211/211` `STMP(0x01)` writes (`0` errors) and `211/211` `RFAN(0)` reads, yet
+   `RFAN(0)` returned `0xFFFF` (no valid RPM reading) and the owner observed no fan spin before
+   TSENS hit the `80.0 C` 3-strike cutoff (`84.8 C`). Disassembly of Dell/Qualcomm
+   `qcpep8380.sys` (`0x4851cc..0x4852d4` and `0x1ac554..0x19fb48`) and BIOS 2.17.0
+   DSDT (`SYNB=0x0A`) showed that all six board/heatsink NTC thermistors
+   (`SYS_THERM1..6`, PMIC SID 1 ADC channels `0x4a, 0x4b, 0x44..0x47`) connect to
+   Qualcomm PMIC `ADC1`, not the EC; Windows feeds seven active `STMP` channels in
+   signed `0.1 C` (`FECI` `0x01` plus `TZ71..TZ76` `0x02..0x07`, while `TZ77`
+   `0x08` is absent on non-WWAN `SYNB=0x0A`). Missing auxiliary updates may
+   explain the fan behavior. `DellEc.h` and `DellBench.cpp` send TSENS
+   `SoC Tj` on `0x01` (`20.0..105.0 C`). For `0x02..0x07`, `boardTempDC()`
+   estimates a common value from that reading (`25.0..72.0 C`). The driver
+   has no direct board thermistor readings. It sends updates at 1 Hz with `1 ms` inter-frame
+   spacing and per-aux-channel 3-NACK isolation (`auxDisabledMask`).
+2. **`NativeRamBlock` `Internal` protocol metadata and `autodiskmount=false` on virtual boot disks**:
+   After selecting a language in `Language Chooser` (`gDAConsoleUser != NULL`),
+   `diskarbitrationd` displayed an unreadable/unrepairable disk format prompt:
+   `NativeRamBlock` (`disk0` -> `disk4s1` `Data`) lacked
+   `kIOPropertyProtocolCharacteristicsKey` (`Internal` / `Virtual Interface`),
+   and neither `NativeRamBlock` nor `NativeUfsBlock` set `"autodiskmount" =
+   kOSBooleanFalse`, causing `diskarbitrationd` to run `fsck_apfs` against
+   already-mounted R/W `Data` and `Yoga ISC` volumes (`exit 65` ->
+   `kDADiskStateRequireRepair`). `scripts/build-yoga-usb-storage.py` now publishes
+   `Internal` + `Virtual Interface` protocol characteristics and
+   `"autodiskmount" = kOSBooleanFalse` on both `NativeRamBlock` and
+   `NativeUfsBlock` before `registerService()`. Verify that all seven APFS
+   volumes still mount and that the repair dialog no longer appears.
+
+MM1 built `8dc27b3` for `26C5035r` on 2026-12-30. The archived manifest and
+ESP ZIP passed `shasum -a 256 -c SHA256SUMS`. All 12 files in the manifest
+matched the archived sizes and digests. The prelink report records
+`mapping_complete=true`, `loadable=false` and `runtime_qualified=false`.
+The local ZIP SHA-256 is `8c309d366e3a34413097d13e67065debabed859c35d72a40ab90540abe7500cc`.
 
 #### 初次准备外置介质
 
@@ -744,17 +899,17 @@ cat /sys/class/power_supply/BAT*/uevent > battery.txt 2>/dev/null
 ### P1 - 引导/固件信息
 
 - **UEFI 版本**（BIOS setup 首页照片即可）
-- 首次引导 UniXNU 时的照片 + `EFI/UniXNU/yoga-boot.log`（部署方式见上文 [阶段 A](#阶段-a--只验证引导推荐所有机主先做5-分钟)）
+- 首次引导 UniXNU 时的照片 + `EFI/UniXNU/yoga-boot.log`（部署方式见上文 [阶段 A](#阶段-a--只验证引导的上游流程)）
 - UEFI shell 里 `dh` 与 `memmap` 输出照片（如方便）
 
 ### 如何提交 / How to submit
 
 1. **公开材料**（dmesg、EDID、DTS dump、日志、哈希、照片）：开 issue，用 **Device info** 模板
-   （[.github/ISSUE_TEMPLATE/device-info.md](.github/ISSUE_TEMPLATE/device-info.md)），中文英文均可。
+   （[.github/ISSUE_TEMPLATE/device-info.yml](.github/ISSUE_TEMPLATE/device-info.yml)），中文英文均可。
 2. **固件二进制**（DriverStore 提取产物）：不在公开渠道传播。联系仓库 owner（issue 里说一句
    "我有固件"，我们会给你私密上传方式），仓库只登记哈希与用途。
 3. **首次引导测试**：下载 Actions 的 `latitude-7455-usb-root-esp` 工件，按上文
-   [阶段 A](#阶段-a--只验证引导推荐所有机主先做5-分钟) 部署到外置 U 盘 FAT32 ESP，开机按 F12 选 USB 引导，拍照/录像回来。**全程不写内置盘。**
+   [阶段 A](#阶段-a--只验证引导的上游流程) 部署到外置 U 盘 FAT32 ESP，开机按 F12 选 USB 引导，拍照/录像回来。**全程不写内置盘。**
 
 ## Repository layout
 
@@ -765,15 +920,13 @@ cat /sys/class/power_supply/BAT*/uevent > battery.txt 2>/dev/null
 | [configs/latitude_7455_macos_defconfig](configs/latitude_7455_macos_defconfig) | 内核 defconfig |
 | [patches/](patches/) | XNU/ArmCpu 补丁序列（继承自 X1E 基线，SoC 级） |
 | [tools/](tools/) | 打包、部署、日志解码（继承，板名已适配） |
-| [porting.toml](porting.toml) | Format 2 移植记录（13 area，全部 planned，诚实记录） |
+| [porting.toml](porting.toml) | 13 项移植记录。CPU 和显示有实机验证，输入有主机验证，具体范围见各项证据和限制 |
 | [.github/workflows/stage1-kernel.yml](.github/workflows/stage1-kernel.yml) | 主构建链 |
 
 ## Attribution & relationship
 
-- **[ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)** — Stage 1 基线的
-  来源：板卡结构、XNU 补丁序列、USB 根运行时、打包与部署工具全部继承自此，本仓库只替换板卡
-  身份（DTS / defconfig / payload）并按 thena 设备树重写移植记录。所有实质性脚本与补丁的著作权
-  归原作者，见 [NOTICE.md](NOTICE.md)。
+- **[ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x)** 提供 Stage 1 板卡结构、XNU 补丁序列、USB 根运行时和打包部署工具。
+  Dell 分支在此基础上适配直连 USB-C、外置 Data 回放、GOP 显示、内置键鼠和温控。继承代码的署名见 [NOTICE.md](NOTICE.md)。
 - **[mcclory/ubuntu-latitude-7455](https://github.com/mcclory/ubuntu-latitude-7455)** — 本机 Linux
   事实来源：触摸屏地址、固件提取坑、亮度 bug、设备矩阵。
 - **[UniXNU](https://github.com/UniXNU/UniXNU)** 及其 sm8750 / sheng 组件上游。
@@ -783,144 +936,3 @@ cat /sys/class/power_supply/BAT*/uevent > battery.txt 2>/dev/null
 - Stage 1 只从**外置 USB** 的 FAT32 ESP 引导，不触碰内置 NVMe、不修改 Windows 引导项。
 - 仓库不包含任何 Apple、Qualcomm 或戴尔的专有二进制；macOS 镜像由 CI 按官方公开渠道拉取，
   固件由贡献者自备。
-
-## Latitude 7455 · Snapshot 1597 verification, post-replay Adreno/AGX bringup and SE5 RX IRQ handling
-
-Hardware: `099c7a2` verified on Latitude 7455 in Snapshot 1597 (2026-12-30).
-Raising the desktop thermal guard to 80.0 C 3-strike (600 ms) / 85.0 C immediate
-completely eliminated the 73.5 s thermal shutdown: across the full 180.1 s boot
-with `launchd` and `mdworker_shared` driving all 12 Oryon cores to 3.42 GHz and
-committing 6,177 new Data journal records (`CommittedRecords=34257`,
-`NextBlock=388977`), TSENS peaked at `72.5 C` (`69.5/69.9/72.5/61.4 C`), settled
-around `65.8..66.6 C`, and durably committed `Thena deadline` with zero missed
-log saves. On real silicon QUP0 SE5 (`0x00b94000`, `pins=7/7`, `vote=0x8102afd0`,
-`s5=0x4000`, `parent=0x100001`, `proto=0x303`, `clk=0x71`, `scl=0xa02c1a`,
-`en=0x33c0007e`, `e1c=0`, `depth=16/32`, `4x8`), the first `STMP(0x01, 459)`
-(`45.9 C`) write succeeded (`stmp_ok=1, stmp_err=0`).
-
-Two issues blocked visible GUI entry and continuous 1 Hz EC updates in Snapshot
-1597, and both are resolved in this revision:
-
-1. **Post-replay Adreno X1-85 / `AGXAccelerator` readiness gate**:
-   `yogaSampleReport()` previously invoked `yoga_gpu_cx_probe()` only at
-   `current == 2` (`11.36 s`). When persistent Data replay runs (`54.96 s`,
-   finishing at `62.44 s`), `YogaAdrenoPlatform` (`yogaGpuReadyForProbe`),
-   `IOSurfaceRoot` and `NativeLegacyDisplay` (`IOMobileFramebuffer`) attach at
-   `62.45 s`, so `current == 2` returned early and never retried, leaving
-   `AGXAccelerator` unpublished (`WindowServer` timed out every 30.4 s with
-   `SIGABRT`). `yoga_gpu_cx_probe()` now returns `bool` gated on
-   `yogaGpuReadyForProbe`, `IOSurfaceRoot` and `IOMobileFramebuffer`, and
-   `yogaSampleReport()` retries on each tick from `report >= 2` until bringup
-   runs once (`~63.37 s` after persistent Data replay, 25 s before
-   `WindowServer` queries `AGXAccelerator`).
-2. **QUP0 SE5 RX completion status & non-destructive `RFAN(0)` handling**:
-   After `RFAN(0)`'s 3-byte read completed (`state=0`, FIFOs empty,
-   `controls=0`), `DellEc.h` required `SE_GENI_M_IRQ_STATUS (0x610) == 0` and
-   omitted bit 31 from `0x618` `clearable`, stopping with `reason=unclean
-   irq=8000081`. `DellEc.h` now includes bit 31 (`0x80000000`) in `clearable`,
-   permits benign idle RX status bits (`0x88000080`: `M_SEC_IRQ |
-   M_RX_FIFO_LAST | M_RX_IRQ`) once `M_CMD_DONE` and all error/control bits are
-   clear and both sequencers/FIFOs are idle, bounds 3-byte FIFO unpacking like
-   SE0 `DellGeni.h` when `RX_LAST` tail metadata is zero, and degrades any
-   idle-bus `RFAN(0)` failure in `Active` mode to `Invalid` so `STMP(0x01)`
-   temperature updates continue uninterrupted.
-
-## Latitude 7455 · Snapshot 1807 GUI milestone, multi-channel EC fan control and DiskArbitration popup suppression
-
-Hardware: `f0a798f` verified on Latitude 7455 in Snapshot 1807 (2026-12-30).
-Persistent Data replay loaded 34,257 records (`485,841` blocks) in `55.64 s`
-(`rc=0`), post-replay `yoga_gpu_cx_probe()` brought up Adreno X1-85 at `63.16 s`,
-`AGXAccelerator` (`YogaAGXAcceleratorG16X`) attached at `67.35 s`, and
-`WindowServer` + macOS `Language Chooser` rendered `2,556` XR10 frames with `0`
-WindowServer exits, `18` keyboard events, `954` precision touchpad frames and
-`21,650` new durable `Setup Data` commits (`NextBlock=502142`).
-
-Two hardware issues surfaced in Snapshot 1807 and are resolved in this revision:
-
-1. **Multi-channel `STMP` (`0x01..0x07`) thermal feed for physical `FAN1` spin-up**:
-   In Snapshot 1807, QUP0 SE5 (`I2C6`, `0x00b94000`, slave `0x3b`) completed
-   `211/211` `STMP(0x01)` writes (`0` errors) and `211/211` `RFAN(0)` reads, yet
-   `RFAN(0)` returned `0xFFFF` (`0` RPM) and the physical fan stayed off until
-   TSENS hit the `80.0 C` 3-strike cutoff (`84.8 C`). Disassembly of Dell/Qualcomm
-   `qcpep8380.sys` (`0x4851cc..0x4852d4` and `0x1ac554..0x19fb48`) and BIOS 2.17.0
-   DSDT (`SYNB=0x0A`) showed that all six board/heatsink NTC thermistors
-   (`SYS_THERM1..6`, PMIC SID 1 ADC channels `0x4a, 0x4b, 0x44..0x47`) connect to
-   Qualcomm PMIC `ADC1`, not the EC; Windows feeds seven active `STMP` channels in
-   signed `0.1 C` (`FECI` `0x01` plus `TZ71..TZ76` `0x02..0x07`, while `TZ77`
-   `0x08` is absent on non-WWAN `SYNB=0x0A`). Leaving `0x02..0x07` at `0.0 C`
-   held Dell's multi-sensor fan table (`TZ98.TAC0 = 55.8/65.8 C`, `TZ32..TZ34 =
-   55.8..66.8 C`, `_CRT = 114.8 C`) in Fan-Off. `DellEc.h` and `DellBench.cpp`
-   now send real TSENS `SoC Tj` on `0x01` (`20.0..105.0 C`) plus `boardTempDC()`
-   (`25.0..72.0 C` ceiling) across `0x02..0x07` at 1 Hz with `1 ms` inter-frame
-   spacing and per-aux-channel 3-NACK isolation (`auxDisabledMask`).
-2. **`NativeRamBlock` `Internal` protocol metadata and `autodiskmount=false` on virtual boot disks**:
-   After selecting a language in `Language Chooser` (`gDAConsoleUser != NULL`),
-   `diskarbitrationd` displayed an unreadable/unrepairable disk format prompt:
-   `NativeRamBlock` (`disk0` -> `disk4s1` `Data`) lacked
-   `kIOPropertyProtocolCharacteristicsKey` (`Internal` / `Virtual Interface`),
-   and neither `NativeRamBlock` nor `NativeUfsBlock` set `"autodiskmount" =
-   kOSBooleanFalse`, causing `diskarbitrationd` to run `fsck_apfs` against
-   already-mounted R/W `Data` and `Yoga ISC` volumes (`exit 65` ->
-   `kDADiskStateRequireRepair`). `scripts/build-yoga-usb-storage.py` now publishes
-   `Internal` + `Virtual Interface` protocol characteristics and
-   `"autodiskmount" = kOSBooleanFalse` on both `NativeRamBlock` and
-   `NativeUfsBlock` before `registerService()`, keeping all seven early kernel /
-   `apfs_boot_util` mounts intact (`kDAMountPreferenceDefer = false`) while
-   suppressing `DiskArbitration` auto-mount repair dialogs.
-
-## Latitude 7455 · Snapshot 1394 verification, 80 C guard and active SoC Tj EC feed
-
-Hardware: `3420c4f` verified on Latitude 7455 in Snapshot 1394 (2026-12-30).
-The 16-block Data journal prefetch and 120 s readiness gate replayed 27,992
-records (344,281 blocks) in 54,835 ms with 21,518 reads (`rc=0`). `NativeUfs`
-released `SystemOS`, `App` and `OS` after 54,879 ms, all three signed root
-volumes mounted within 0.31 s, `launchd` (`pid 1`) started at 62.647 s, and
-88 new journal records were durably committed through `NextBlock=344815`.
-
-During `launchd` startup (69.8..73.4 s), 87 daemons woke all 12 Oryon cores up
-to 3418 MHz on a warm boot (initial 50.7 C, reaching 60.6 C at 73.41 s before
-crossing the conservative 65.0 C single-sample cutoff below Dell's BIOS
-`TZ98._AC0 = 65.85 C` fan start trip point, with desktop log flush skipped).
-
-This revision raises the desktop thermal backstop to 80.0 C sustained across
-three consecutive 200 ms checks (600 ms, immediate pre-desktop) and 85.0 C
-immediate, keeping the 5 ms 50-point TSENS acquisition window and flushing the
-bounded USB boot log (`yoga_bootlog_critical`) on thermal and sensor-loss stops
-so shutdown reasons are always durable.
-
-Setup and Temporary now enable the isolated priority-20 QUP0 SE5 (`0x00b94000`,
-slave `0x3b`) worker by default at bench startup (`7.1 s`): it verifies GPIO
-20/21 (`func 1`) and 19.2 MHz TCXO unity parent, proactively votes `0x83c0` and
-programs DSDT `I2C6.CLKD` (`0x71 / 0xa02c1a`, 7/26/10/11) and `4x8` polled FIFO
-packing when uninitialized by UEFI, feeds real TSENS `SoC Tj` only via `STMP`
-channel `0x01` (`{0xFB, 0x20, 0x01, 0x02, lo, hi}`, clamped `20.0..105.0 C`,
-never fabricating board channels `0x02..0x08`), and reads `RFAN(0)` (`{0xFB,
-0x22, 0x00}` + 3-byte repeated-start read, decoding `uint16_t((rx[2]<<8)|rx[1])`
-with `0xFFFF` treated as non-fatal stopped/sentinel) at 1 Hz. `Observe`
-(`thena-rfan=1`) runs the same SE5 worker in read-only `RFAN(0)` mode without
-`STMP` writes; `thena-ec=0` disables all SE5 access.
-
-DSDT 0x1b5 contains FNTR 0x0705, SDFE=0x88, PSUB=CRD08380. FAN1 is exposed,
-FAN2 disabled. TZ98 initializes TAC0 to 3390 decikelvin (65.85 C) on its
-first matching _STA path and allows later changes. This does not establish
-autonomous fan behavior. TZ39..41 have disabled _STA paths, TZ42..45 were
-references only in this dump. TZ71..77 set channels 02..08, and SYNB=0x0a
-disables TZ77. FECI passes Arg3 through function FF01 to STMP. Channel 01 for
-SoC Tj is plausible but Arg3[1] is supplied externally. RFAN at 0x35583 has
-no AML caller here. EF02 arguments 0x11/0x12 belong to a separate path.
-
-Observe accepts a quiet polling controller even when M_IRQ_EN is zero.
-The 0x2b20e I2C6.CLKD entry specifies 7/26/10/11 (div/cycle/high/low).
-The Linux 19.2 MHz profile uses 7/26/10/12. The accepted 8/24/7/10 and
-8/24/7/12 candidates are unverified on SE5. Snapshot 1313 reports SE0
-2/24/7/10. That 400 kHz profile is rejected. FIFO depths above 64 block.
-IRQ 0x08000081 is a normal receive completion in the SE0 traces. During
-STOP_STRETCH only the master completion and TX drain gate the repeated
-start. Status bit 12 indicates secondary activity. It cannot establish
-the electrical SCL level. Recovery uses bounded master cancel then abort
-only with an active matching command and no evidence of overrun. A failed
-recovery disables further observations. Neither a successful register
-check nor the host simulations prove physical bus release or fan operation.
-Three successive busy checks disable the worker. A transient busy check
-defers the init row. The stop row records the reason and command controls
-(4 cancel, 2 abort, 6 both). This path never changes the thermal policy.
