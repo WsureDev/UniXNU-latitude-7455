@@ -12,7 +12,7 @@ Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device reposi
 hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd16 仓库。
 
 > **目前仅限外置 USB-C 实验，EC 主动风扇控温已在实机跑通。** 机主在 `8dc27b3`（快照 2031）实测 291.4 秒：7 通道 `STMP(0x01..0x07)` 278/278 次写入零错误，`RFAN(0)` 由停止态 `0xFFFFFF` 转为有效运行态 `000001`，峰值温度压制在 **65.8°C** 并主动回落至 **54.7°C**；外置虚拟盘的 `DiskArbitration` 修复弹窗已消除。
-> 语言选择后进入 `Setup Assistant.app` 遇到无 SEP 平台的 `NO_OWNERS_ALERT_TITLE`（“检测到手动重新格式化的磁盘”，`aks_fv_sidp_status` selector `84` 返回码兼容问题），点击“关机”时暴露未注册 `PE_halt_restart` 导致 30 秒超时；当前提交已同时修复这两处问题，待实机复测。详见[版本与实测记录](#机主复测与限时硬件检查)。
+> `fff8a2c`（快照 2253）已实机确认 `kIOReturnUnsupportedMode` 成功消除 `Setup Assistant.app` 的“检测到手动重新格式化的磁盘”弹窗，初始化流程持续向前推进并新增持久化 20,223 条记录（`CommittedRecords=92487` / `NextBlock=770185`，全程峰值 **66.2°C** 并回落至 **56.3°C**）。运行至 271.0 秒时因 `YogaDataOverlay` 逐页调用 `IOMallocZero(4096)` 耗尽 XNU `GEN3` zone map（`kalloc.type.var4.4096` 达 `1808 MiB`）重启；当前提交已将 COW 数据页迁移至 `1 MiB` `IOMallocZeroData` 数据池（上限提升至 `3 GiB`），并按机主要求移除 `180s/900s` 运行时限（保留 `80°C/85°C` 热保护与主动风扇控温）。详见[版本与实测记录](#机主复测与限时硬件检查)。
 > 旧版 `v0.1.0-stage1` 仍使用 Yoga 控制器地址。请勿用旧版工件判断本次修改是否生效。
 
 ## Hardware target
@@ -63,8 +63,8 @@ Board facts 的出处：主线 Linux
 | 能力 | 现在 | 说明 |
 | --- | --- | --- |
 | 外置 USB 引导试验 | 已在特定机器验证 | 机主本地分支使用左侧中间 USB-C 直连 JMicron 硬盘盒。上游预发布包使用不同控制器配置 |
-| 外置 Data 跨启动回放 | `8dc27b3` 在 56.13 秒内回放 55,907 条日志，累计持久化 72,264 条记录 | `NextBlock=611425`，零存储错误，语言选择后进入设置助理主界面 |
-| 进入 macOS 图形设置 | `8dc27b3` 通过语言选择页进入 `Setup Assistant.app`，WindowServer 零退出 | 反编译定位 `aks_fv_sidp_status`（selector `84`）需返回 `0xe00002e6` 跳过无 SEP 策略弹窗 |
+| 外置 Data 跨启动回放 | `fff8a2c` 在 98.32 秒内回放 72,264 条日志，累计持久化 92,487 条记录 | `NextBlock=770185`，COW 数据页已迁至 `1 MiB` `IOMallocZeroData`（上限 `3 GiB`）并放宽回放门限至 600 秒 |
+| 进入 macOS 图形设置 | `fff8a2c` 已成功绕过无 SEP 磁盘弹窗并推进 `Setup Assistant`（渲染 3,040 帧） | 已移除 `180s/900s` 限时关机，保留 `80°C/85°C` 热保护与 `PE_halt_restart` 正常关机重启 |
 | 风扇与散热 | `8dc27b3` 七通道 `STMP(0x01..0x07)` 实机激活风扇（278/278 次成功） | 291.4 秒全程峰值仅 **65.8°C**，后段主动降温至 **54.7°C** |
 | 安装至内置 NVMe 或日常使用 | 暂停 | 当前测试仅限外置盘，未验证完整输入和电源管理 |
 

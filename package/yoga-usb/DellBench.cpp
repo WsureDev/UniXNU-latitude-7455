@@ -28,11 +28,11 @@ namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
 constexpr bool shortCheck = false;
-// Boot and Setup Assistant have different time budgets. Only the first
-// confirmed firmware framebuffer transfer may open the second window.
-// The timer never renews on input, refresh, replay or a PM transition.
-constexpr unsigned runSeconds = shortCheck ? 7 : 180;
-constexpr unsigned setupSeconds = shortCheck ? 0 : 900;
+// Production desktop and Setup runs have no artificial time limit; 80C/85C
+// thermal and sensor-loss guards stay active every 200 ms.
+constexpr bool timedDesktop = false;
+constexpr unsigned runSeconds = shortCheck ? 7 : (timedDesktop ? 180 : 0);
+constexpr unsigned setupSeconds = (!shortCheck && timedDesktop) ? 900 : 0;
 
 struct Mmio {
     struct Page { uint32_t pa; volatile uint32_t *va; IOMemoryMap *map; };
@@ -216,6 +216,7 @@ static void updatePace(unsigned dc) {
 }
 
 static uint64_t cutoffFor(uint64_t copy) {
+    if (!runSeconds) return UINT64_MAX;
     const uint64_t start=until-uint64_t(runSeconds)*1000000;
     return !shortCheck && copy>start && copy<until ?
         copy+uint64_t(setupSeconds)*1000000 : until;
@@ -265,9 +266,10 @@ static void setupStatus() {
     const unsigned band=load(paceBand);
     const unsigned limited=load(paceLimited),ticks=load(paceTicks);
     char buf[232];
+    const unsigned endMs=runSeconds ? relativeMillis(cutoffFor(copy)) : 0u;
     int n=snprintf(buf,sizeof buf,
         "\nThena setup boot_s=%u gui_s=%u end_ms=%u band=%u max=%u rises=%u ticks=%u limited=%u skipped=%u\n",
-        runSeconds,setupSeconds,relativeMillis(cutoffFor(copy)),band,load(peakBand),
+        runSeconds,setupSeconds,endMs,band,load(peakBand),
         load(paceRises),ticks,limited,load(paceSkipped));
     if(n>0 && n<int(sizeof buf))dell_bootlog_row(buf,unsigned(n));
 }
@@ -413,14 +415,14 @@ static bool measure(bool log) {
     return ok;
 }
 static void guard() {
-    if (xhci_now_us()>=cutoff()) off("deadline");
+    if (runSeconds && xhci_now_us()>=cutoff()) off("deadline");
     if (!measure(false)) {
         if (lastHardFault || ++guardStrikes>=3)
             off(load(latest)>=limitDC ? "hot" : "sensor-loss",true);
     } else {
         guardStrikes=0;
     }
-    if (xhci_now_us()>=cutoff()) off("deadline");
+    if (runSeconds && xhci_now_us()>=cutoff()) off("deadline");
 }
 static void monitor(void *,wait_result_t) {
     for (;;) {
@@ -592,7 +594,9 @@ static void begin() {
     const int32_t features=psci(0x8400000a,0x84000008);
     // The Dell GOP can leave the last few console lines outside the visible
     // area around the handoff. Put the notice above the HID details as well.
-    if(!shortCheck) printf("Thena: 180s to first picture, then 900s max. Boot continues after text stops. USB log enabled.\n");
+    if(!shortCheck) printf(timedDesktop
+        ? "Thena: 180s to first picture, then 900s max. Boot continues after text stops. USB log enabled.\n"
+        : "Thena: unlimited runtime (80C/85C thermal guard active). Boot continues after text stops. USB log enabled.\n");
     printf("Thena bench preflight=%u cutoff_dC=%u seconds=%u PSCI_OFF_features=%d\n",
         unsigned(shortCheck),limitDC,runSeconds,features);
     status("enter");
@@ -654,7 +658,7 @@ extern "C" void dell_gop_copy(void);
 extern "C" void dell_gop_copy(void) {
     if (Thena::shortCheck || Thena::load(Thena::stopping)) return;
     const uint64_t t=xhci_now_us();
-    if (t>=Thena::until) return;
+    if (Thena::runSeconds && t>=Thena::until) return;
     uint64_t expected=0;
     __atomic_compare_exchange_n(&Thena::firstCopyUs,&expected,t,false,
                                 __ATOMIC_RELEASE,__ATOMIC_RELAXED);
@@ -730,9 +734,9 @@ extern "C" bool dell_snapshot_burst(void);
 extern "C" bool dell_snapshot_burst(void) {
     if(Thena::shortCheck || !Thena::load(Thena::monitoring) || Thena::load(Thena::stopping)) return false;
     const unsigned ms=Thena::relativeMillis(xhci_now_us());
-    const unsigned end=Thena::relativeMillis(Thena::cutoff());
+    const unsigned end=Thena::runSeconds ? Thena::relativeMillis(Thena::cutoff()) : 0u;
     return (ms>=28000 && ms<46000) || (ms>=54000 && ms<74000) ||
-           (ms>=108000 && ms<140000) || (ms<end && end-ms<=8000);
+           (ms>=108000 && ms<140000) || (end && ms<end && end-ms<=8000);
 }
 // Set once before storage starts. The first GOP copy cannot extend the Data budget.
 extern "C" uint64_t dell_bench_origin(void);

@@ -650,6 +650,7 @@ int main() {
     memset(seed.first, 42, 4096);
     Descriptor b;
     YogaDataOverlay d;
+    d.slabPages = 1;
     bool oom = false;
     auto io = [&](bool w, uint64_t pos, uint64_t n) {
         return d.transfer(seed, &b, w, pos, n, oom);
@@ -667,6 +668,40 @@ int main() {
     assert(!io(true, 12288, 512) && oom);
     d.clear();
     assert(!allocated && !d.resident);
+    {
+        // Default 256-page (1 MiB) IOMallocZeroData slab path across multiple slabs,
+        // partial slab cleanup when IOMallocZeroData fails, and 3 GiB default limit.
+        YogaDataOverlay slabOverlay;
+        assert(slabOverlay.limit == 3072ULL * 1024 * 1024 && slabOverlay.slabPages == 256);
+        budget = 1000;
+        bool slabOom = false;
+        for (unsigned p = 0; p < 600; ++p) {
+            memset(b.data, static_cast<int>((p & 0x7fu) + 1u), 4096);
+            b.available = 4096;
+            assert(slabOverlay.transfer(seed, &b, true, uint64_t(p) * 4096, 4096, slabOom) == 4096 && !slabOom);
+        }
+        // 1 Branch + 2 Leafs + 600 data pages = 603 resident pages, carved from only 3 data slabs (6 total allocs + 3 SlabNodes = 9 allocs!).
+        assert(slabOverlay.resident == 603ULL * 4096 && allocated == 9);
+        for (unsigned p : {0u, 255u, 256u, 511u, 512u, 599u}) {
+            memset(b.data, 0, 4096);
+            assert(slabOverlay.transfer(seed, &b, false, uint64_t(p) * 4096, 4096, slabOom) == 4096);
+            assert(b.data[0] == static_cast<uint8_t>((p & 0x7fu) + 1u) && b.data[4095] == b.data[0]);
+        }
+        // Cap limit right at current resident bytes: next new page must fail cleanly without leaking.
+        const uint64_t savedLimit = slabOverlay.limit;
+        slabOverlay.limit = slabOverlay.resident;
+        assert(!slabOverlay.transfer(seed, &b, true, 600ULL * 4096, 4096, slabOom) && slabOom);
+        slabOverlay.limit = savedLimit;
+        slabOverlay.clear();
+        assert(!allocated && !slabOverlay.resident);
+
+        // SlabNode allocation succeeds (budget=3: Branch, Leaf, SlabNode), then IOMallocZeroData fails: no leak.
+        budget = 3;
+        slabOom = false;
+        assert(!slabOverlay.transfer(seed, &b, true, 0, 4096, slabOom) && slabOom);
+        slabOverlay.clear();
+        assert(!allocated && !slabOverlay.resident);
+    }
     int dc;
     assert(!yogaTemperature(123, dc) && yogaTemperature(0x200000 | 605, dc) && dc == 605);
     assert(yogaTemperature(0x200fff, dc) && dc == -1 && !yogaTemperature(0x2007ff, dc));

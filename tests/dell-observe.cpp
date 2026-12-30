@@ -12,11 +12,11 @@ using namespace Thena;
 
 static void gateTests() {
     using G=YogaDataGate;
-    for (uint64_t ms : {0u,54835u,56500u,119000u,119999u,120000u,180000u}) {
+    for (uint64_t ms : {0u,54835u,98361u,180000u,599999u,600000u,660000u}) {
         G g={};
         assert(g.poll(77,77)==G::WAITING);
         auto s=g.finish(77,77+ms*1000,true,true,true,2);
-        assert(s==(ms<120000?G::READY_PERSISTENT:G::TIMED_OUT));
+        assert(s==(ms<600000?G::READY_PERSISTENT:G::TIMED_OUT));
         assert(g.finish(77,555555555,true,false,false,1)==s);
         assert(!g.complete());
         if (G::ready(s)) { g.published(); assert(g.complete()); }
@@ -29,7 +29,7 @@ static void gateTests() {
         assert(s==(mask==23 ? G::READY_PERSISTENT : mask==9 ? G::READY_VOLATILE : G::FAILED));
     }
     G g={};
-    assert(g.poll(8,120000008)==G::TIMED_OUT);
+    assert(g.poll(8,600000008)==G::TIMED_OUT);
     assert(g.finish(8,10,true,true,true,2)==G::TIMED_OUT);
     static_assert(Thermal::windowUs==5000 && Thermal::maxRounds==3);
     static_assert(limitDC==800 && emergencyDC==850);

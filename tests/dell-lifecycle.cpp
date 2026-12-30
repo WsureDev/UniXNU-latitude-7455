@@ -18,12 +18,7 @@ static void dell_bootlog_row(const char *line,unsigned n) {
     trace.append(line,n);
 }
 static unsigned historyWrites,historyStop;
-static void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop) {
-    assert(ms<=1080200 && peak>=50 && peak<=1500 && copy<=ms && stop<=1);
-    if(scenario!=86)assert(peak<limitDC);
-    if(scenario>=49)assert(key<=submitted[0] && pad<=submitted[1]);
-    ++historyWrites;historyStop=stop;
-}
+static void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop);
 static void dell_hid_launch() { assert(armed && ++starts==1); }
 static void IOSleep(unsigned ms) {
     clockUs+=1000u*ms;
@@ -91,8 +86,9 @@ struct FakeHardware {
             }
             if (scenario>=33) state=23;
             if ((scenario==47 && clockUs>=60000) || (scenario==55 && clockUs>=30000000)) state=7;
-            if (scenario==87 && clockUs>=360000000) state=24; // emergency 85.0 C immediate stop
-            if (scenario==88 && clockUs>=360000000) state=7;  // sustained 80.0 C 3-strike stop
+            if ((scenario==87 && clockUs>=360000000) || (scenario==90 && clockUs>=3600000000ULL)) state=24; // emergency 85.0 C immediate stop
+            if ((scenario==88 && clockUs>=360000000) || (scenario==89 && clockUs>=3600000000ULL)) state=7;  // sustained 80.0 C 3-strike stop
+            if (scenario==91 && clockUs>=3600000000ULL) state=18; // persistent missing sensor at 1 hour
             if (scenario==86 && clockUs>=20000000) {
                 // Sustained 68.0 C (> old 65.0 C cutoff and Dell 65.85 C _AC0) with one
                 // transient 3-round missing-VALID check and one transient 80.0 C spike.
@@ -390,6 +386,34 @@ static void exerciseSetup() {
     assert(false);
 }
 
+static void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop) {
+    const unsigned maxMs = (!shortCheck && !timedDesktop) ? 864000000u : 1080200u;
+    assert(ms<=maxMs && peak>=50 && peak<=1500 && copy<=ms && stop<=1);
+    if(scenario!=86)assert(peak<limitDC);
+    if(scenario>=49)assert(key<=submitted[0] && pad<=submitted[1]);
+    ++historyWrites;historyStop=stop;
+}
+
+static void exerciseUnlimited() {
+    assert(!shortCheck && !timedDesktop && armed && runSeconds==0 && setupSeconds==0);
+    assert(cutoff()==UINT64_MAX && !firstCopyUs);
+    // Simulate a 240 s (> old 180 s limit) Data replay before first GOP frame:
+    // guard() must NOT trigger deadline, and dell_gop_copy() must still latch firstCopyUs.
+    clockUs=240000000ULL;
+    guard();
+    dell_gop_copy();
+    assert(firstCopyUs==240000000ULL && cutoff()==UINT64_MAX);
+    // Advance past 3,599 s (~1 hour, >> old 1,080 s deadline): still running, no deadline burst.
+    clockUs=3599000000ULL;
+    guard();
+    assert(!dell_snapshot_burst());
+    dell_bench_status();
+    assert(trace.find("Thena setup boot_s=0 gui_s=0 end_ms=0 ")!=string::npos);
+    assert(trace.find("Thena deadline")==string::npos);
+    monitor(nullptr,0);
+    assert(false);
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);scenario=unsigned(std::stoi(argv[1]));
     try {
@@ -398,6 +422,7 @@ int main(int argc,char **argv) {
         assert(dell_root_interval_us()==0);
         dell_bench_start();
         assert(!shortCheck && armed);
+        if (scenario>=89) exerciseUnlimited();
         if (scenario>=71) exerciseSetup();
         if (scenario>=60) {
             assert(!dell_snapshot_burst());
@@ -461,11 +486,11 @@ int main(int argc,char **argv) {
             case 13:case 57:phase="log-unavailable";break;
             case 49:case 50:case 51:case 52:case 53:case 54:case 56:
             case 58:case 59:phase="deadline";break;
-            case 75:case 55:case 65:case 69:case 70:case 87:case 88:phase="hot";break;
+            case 75:case 55:case 65:case 69:case 70:case 87:case 88:case 89:case 90:phase="hot";break;
             case 80:case 81:case 82:case 83:case 84:case 85:case 86:
             case 71:case 72:case 73:case 74:case 78:case 79:
             case 60:case 61:case 62:case 63:case 68:phase="deadline";break;
-            case 76:case 77:case 64:case 66:case 67:phase="sensor-loss";break;
+            case 76:case 77:case 64:case 66:case 67:case 91:phase="sensor-loss";break;
             case 33:case 34:case 35:case 36:case 37:case 43:case 48:phase="complete";break;
             case 38:case 44:case 45:case 46:phase="stopped";break;
             case 39:case 40:case 41:case 42:phase="no-input";break;
@@ -480,8 +505,13 @@ int main(int argc,char **argv) {
         }else {
             assert(!historyStop);
         }
-        assert(clockUs<=cutoff()+200000);
-        if(scenario>=71 && (scenario<75 || scenario>77) && scenario!=87 && scenario!=88) {
+        if(cutoff()!=UINT64_MAX) assert(clockUs<=cutoff()+200000);
+        if(scenario>=89) {
+            assert(clockUs>=3600000000ULL && clockUs<=3600450000ULL && !historyStop);
+            assert(trace.find("Thena TSENS-check")!=string::npos);
+            printf("PASS unlimited case %u stop=%s elapsed_ms=%llu\n",scenario,phase,(unsigned long long)(clockUs/1000));
+        }
+        if(scenario>=71 && (scenario<75 || scenario>77) && scenario<87) {
             assert(clockUs>=cutoff() && historyStop==1);
             if(scenario==72 || scenario==78)assert(clockUs>=952980000);
         }

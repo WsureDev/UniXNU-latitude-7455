@@ -11,10 +11,13 @@ compiler=${CXX:-c++}
 flags=(-std=c++17 -O1 -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -I"$src" -I"$work")
 "$compiler" "${flags[@]}" tests/dell-thena.cpp -o "$work/unit"
 "$work/unit"
-for mode in true false;do
-    awk -v opt="$mode" '
+for spec in "true:false" "false:true" "false:false";do
+    mode=${spec%%:*}
+    timed=${spec##*:}
+    awk -v opt="$mode" -v tdesk="$timed" '
         /^namespace Thena \{/ {copy=1}
         /^constexpr bool shortCheck =/ {sub(/= (true|false);/,"= " opt ";");m++}
+        /^constexpr bool timedDesktop =/ {sub(/= (true|false);/,"= " tdesk ";");td++}
         /^struct Mmio \{/ {copy=0;print "using Mmio=FakeHardware;";mapn++}
         /^static Mmio thermalIO/ {copy=1}
         /^static int32_t psci\(/ {copy=0;print "static int32_t psci(unsigned op,unsigned arg) { return fakePsci(op,arg); }";p++}
@@ -22,14 +25,17 @@ for mode in true false;do
         /__asm__ volatile\("wfi"/ {print "    __builtin_trap();";w++;next}
         /^\/\/ EC worker implementation/ {copy=0}
         copy {print}
-        END {if (mapn!=1 || m!=1 || p!=1 || w!=1) exit 1}
+        END {if (mapn!=1 || m!=1 || td!=1 || p!=1 || w!=1) exit 1}
     ' "$src/DellBench.cpp" > "$work/ThenaFixture.inc"
     if grep -E 'yoga_safe_mmio|__asm__|#include' "$work/ThenaFixture.inc";then exit 1;fi
     "$compiler" "${flags[@]}" tests/dell-lifecycle.cpp -o "$work/runner"
-    for i in {0..32};do "$work/runner" "$i";done
     if [[ $mode == true ]];then
+        for i in {0..32};do "$work/runner" "$i";done
         for i in {33..48};do "$work/runner" "$i";done
-    else
+    elif [[ $timed == true ]];then
+        for i in {0..32};do "$work/runner" "$i";done
         for i in {49..88};do "$work/runner" "$i";done
+    else
+        for i in 89 90 91;do "$work/runner" "$i";done
     fi
 done

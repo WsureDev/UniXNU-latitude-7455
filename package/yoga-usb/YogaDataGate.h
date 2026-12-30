@@ -6,7 +6,7 @@
 struct YogaDataGate {
     enum State : unsigned { WAITING, READY_PERSISTENT, READY_VOLATILE, FAILED, TIMED_OUT };
     unsigned state, roots;
-    static constexpr uint64_t limitUs = 120000000;
+    static constexpr uint64_t limitUs = 600000000;
 
     static bool ready(State s) { return s==READY_PERSISTENT || s==READY_VOLATILE; }
     static const char *name(State s) {
