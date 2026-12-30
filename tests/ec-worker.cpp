@@ -50,9 +50,9 @@ bool yoga_safe_mmio_wr32(volatile uint32_t *p,unsigned value,uint64_t*){
     ++writes;
     const unsigned reg=*p & 0xffffu;
     if(reg==0x600){
-        if((value>>27)==2){++rfanReads;irq=0x08000081;rx=0xb0000001;}
-        else {if(!(value&4u))++stmpWrites;irq=1;}
-    } else if(reg==0x618)irq&=~value;
+        if((value>>27)==2){++rfanReads;irq=0x88000081u;rx=0x80000001u;}
+        else {if(!(value&4u))++stmpWrites;irq=(irq&0x08000080u)|1u;}
+    } else if(reg==0x618)irq=(irq&~value)|(irq&0x08000080u);
     return true;
 }
 bool PE_parse_boot_arg_str(const char *s,char *out,unsigned n){
@@ -72,10 +72,11 @@ void thread_deallocate(thread_t){}
 void thread_terminate(thread_t){}
 thread_t current_thread(){return nullptr;}
 uint64_t xhci_now_us(){return now;}
+static unsigned targetCycles=1;
 void IOSleep(unsigned ms){
     assert(ms==1000);now+=ms*1000;
-    if(writes)Thena::stopping=1;
-    assert(now<=3000088);
+    if(writes && rfanReads>=targetCycles)Thena::stopping=1;
+    assert(now<=5000088);
 }
 bool yogaRootsReady(){return roots;}
 void dell_bootlog_row(const char *s,unsigned n) {
@@ -113,8 +114,19 @@ int main(){
     ecStatus();
     assert(line.find("Thena ec mode=1 sel=0 valid=1 rpm=3600 peak=3600 raw=02100e ok=1 err=0 stmp_ok=0 stmp_err=0 soc_dC=0")!=std::string::npos);
 
-    // Active mode worker cycle: STMP(0x01, 684) + RFAN(0), deferred init on 1..2 busy, 3-busy latch.
+    // Multi-cycle Active mode with sticky rxBenign (0x08000080) + bit 31 (0x80000000) + tail=0.
     rfanOpt=nullptr; ecConfigure();
+    targetCycles=2;
+    history.clear();initCount=stateReads=Thena::stopping=writes=stmpWrites=rfanReads=0;irq=0;
+    now=88;busyRounds=0;ecWorker(nullptr,0);
+    {
+        Thena::EcReport multi={};
+        assert(snapshot.copy(multi) && initCount==1 && stmpWrites==2 && rfanReads==2);
+        assert(multi.stmpOk==2 && multi.ok==2 && !multi.broken && multi.rpm==3600);
+    }
+    targetCycles=1; irq=0;
+
+    // Active mode worker cycle: STMP(0x01, 684) + RFAN(0), deferred init on 1..2 busy, 3-busy latch.
     for(unsigned i : {1u,2u,3u}){
         history.clear();initCount=stateReads=Thena::stopping=writes=stmpWrites=rfanReads=0;
         now=88;busyRounds=i;ecWorker(nullptr,0);
@@ -132,7 +144,7 @@ int main(){
     }
     EcIO io={};
     assert(!io.write(Thena::ecEngine,0x604,1) && !io.write(Thena::ecEngine,0x604,6));
-    assert(!io.write(Thena::ecEngine,0x614,0) && !io.write(Thena::ecEngine,0x618,~0u));
+    assert(!io.write(Thena::ecEngine,0x614,0) && !io.write(Thena::ecEngine,0x618,~0u) && io.write(Thena::ecEngine,0x618,0x88000081u));
     assert(!io.write(Thena::ecEngine,0x700,0x20fb) && !io.write(Thena::ecEngine,0x700,0x020220fb));
     assert(!io.write(Thena::ecEngine,0x700,1051) && !io.write(Thena::engine,0x604,4));
     assert(!io.write(Thena::votes,0x20,0x7c0) && io.write(Thena::votes,0x20,0x8102afd0));

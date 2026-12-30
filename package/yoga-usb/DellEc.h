@@ -139,8 +139,11 @@ template<class Io> struct EcBus {
     bool mapped, opened, armed;
     unsigned state, txDepth, rxDepth, wrapper, issued, lastIrq, controls;
     static constexpr unsigned errors=0x33007e3eu, active=1u, secondary=1u<<12;
-    // Only acknowledge observed master events. Never clear secondary IRQs or reserved bits.
-    static constexpr unsigned clearable=errors|0x4c2000c1u;
+    // Include bit 31 (0x80000000) in M_IRQ_CLEAR and allow benign RX status
+    // bits (M_SEC_IRQ | M_RX_FIFO_LAST | M_RX_IRQ = 0x88000080) that QUPv3
+    // GENI 3.x (proto=0x303) can retain while idle after I2C master reads.
+    static constexpr unsigned clearable=errors|0xcc2000c1u;
+    static constexpr unsigned rxBenign=0x88000080u;
     static constexpr unsigned cancelCmd=4u, abortCmd=2u;
     unsigned mux[2], vote, added, s5, parent, proto, clk, scl, irq, mask, gran, tx0,tx1,rx0,rx1,width;
     static constexpr unsigned nack=1u<<10, done=1u, failure=8u, addr=0x3bu<<9;
@@ -206,9 +209,9 @@ template<class Io> struct EcBus {
         if (!rd(0xe24,tx) || !rd(0xe28,rx) || !rd(0x48,clk) || !rd(0x278,scl)) return stop("mmio");
         // GENI >=3.10 has an eight-bit depth field.
         txDepth=(tx>>16)&255; rxDepth=(rx>>16)&255;
-        if (!rd(0x610,irq) || !rd(0x614,mask) || !rd(0xe1c,wrapper)) return stop("mmio");
+        if (!quietIrq(irq) || !rd(0x614,mask) || !rd(0xe1c,wrapper)) return stop("mmio");
         if (txDepth<16 || txDepth>64 || rxDepth<16 || rxDepth>64) return stop("depth",EcResult::Blocked);
-        if (irq) return stop("irq",EcResult::Blocked);
+        if (irq & ~rxBenign) return stop("irq",EcResult::Blocked);
         if (!clk && !scl) {
             if (!io->write(ecEngine,0x48,dsdtClk) || !io->write(ecEngine,0x278,dsdtScl))
                 return stop("mmio");
@@ -242,6 +245,13 @@ template<class Io> struct EcBus {
         const unsigned bits=observed&clearable;
         return !bits || io->write(ecEngine,0x618,bits);
     }
+    bool quietIrq(unsigned &observed) {
+        if (!rd(0x610,observed)) return false;
+        if (observed && !(observed & ~rxBenign)) {
+            if (!ack(observed) || !rd(0x610,observed)) return false;
+        }
+        return true;
+    }
     bool ownerActive(bool &running) {
         unsigned command;
         if (!rd(0x40,state)) return false;
@@ -259,13 +269,18 @@ template<class Io> struct EcBus {
         return false;
     }
     bool finish() {
-        // Require both sequencers and both FIFOs idle after the final command.
+        // Require both sequencers and both FIFOs idle, with M_CMD_DONE and all
+        // error/control bits clear. QUPv3 GENI I2C RX can hold benign rxBenign
+        // status bits after 0x618 clear until the next master command starts.
         for (unsigned i=0;i<32;++i) {
             bool free;
             unsigned pending;
             if (!idle(free) || !rd(0x610,pending)) return false;
-            if (free && !pending) return true;
             if (pending&errors) { lastIrq|=pending; return false; }
+            if (free && !(pending & ~rxBenign)) {
+                if (pending && !ack(pending)) return false;
+                return true;
+            }
             io->delay(10);
         }
         return false;
@@ -337,9 +352,9 @@ template<class Io> struct EcBus {
         if (!armed) return stop("closed");
         armed=false;
         bool free;
-        if (!idle(free) || !rd(0x610,irq)) return stop("mmio");
+        if (!idle(free) || !quietIrq(irq)) return stop("mmio");
         if (!free) return stop("busy",EcResult::Occupied);
-        if (irq) return stop("irq",EcResult::Blocked);
+        if (irq & ~rxBenign) return stop("irq",EcResult::Blocked);
         EcResult result=writeStmp(tempDC);
         if (result!=EcResult::Sample) {
             if (issued && !recover()) return stop("unclean");
@@ -376,12 +391,13 @@ template<class Io> struct EcBus {
             if (!rd(0x804,status)) return stop("mmio");
             const unsigned words=status&0x1ffffff, tail=(status>>28)&7;
             if (words>3 || (width==4 && words>1)) return stop("overflow");
+            if ((status>>31) && tail>width) return stop("length");
             for (unsigned j=0;j<words;++j) {
                 unsigned word;
                 if (!rd(0x780,word)) return stop("mmio");
                 const unsigned take=(j+1==words && (status>>31) && tail) ? tail : width;
-                if (take>width || used+take>3) return stop("length");
-                for (unsigned k=0;k<take;++k) {
+                if (take>width) return stop("length");
+                for (unsigned k=0;k<take && used<3;++k) {
                     bytes=(bytes<<8)|((word>>(8*k))&255);
                     ++used;
                 }
@@ -398,9 +414,9 @@ template<class Io> struct EcBus {
         if (!armed) return stop("closed");
         armed=false;
         bool free;
-        if (!idle(free) || !rd(0x610,irq)) return stop("mmio");
+        if (!idle(free) || !quietIrq(irq)) return stop("mmio");
         if (!free) return stop("busy",EcResult::Occupied);
-        if (irq) return stop("irq",EcResult::Blocked);
+        if (irq & ~rxBenign) return stop("irq",EcResult::Blocked);
         // Prime both lengths before the stretched interval.
         if (!io->write(ecEngine,0x26c,3) || !io->write(ecEngine,0x270,3)) return stop("mmio");
         EcResult result=phase(false,bytes);

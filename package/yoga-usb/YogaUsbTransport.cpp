@@ -16,7 +16,7 @@ extern "C" void dell_bootlog_row(const char *,unsigned);
 extern "C" void dell_root_status(unsigned saved);
 extern "C" void yoga_display_report(void) __attribute__((weak));
 extern "C" void yoga_gpu_power_report(void);
-extern "C" void yoga_gpu_cx_probe(void);
+extern "C" bool yoga_gpu_cx_probe(void);
 
 namespace {
 // Latitude 7455 middle left USB-C: QCOM0C8C / URS1 / USB1, direct root port 2.
@@ -616,11 +616,14 @@ void yogaSampleReport()
         channel = mapStatus(0x17430000);
         __atomic_store_n(&collecting, true, __ATOMIC_RELEASE);
     }
-    // Start live Adreno X1-85 bring-up at report=2 (~10s, after IOSurfaceRoot
-    // and NativeLegacyDisplay attach, before WindowServer launches at ~24s).
-    if (current == 2 && !yogaCriticalPending()) {
+    // Start live Adreno X1-85 bring-up once YogaAdrenoPlatform, IOSurfaceRoot
+    // and NativeLegacyDisplay have attached (report=2 on empty Data, or the
+    // first sampler tick after persistent Data replay completes, well before
+    // WindowServer launches).
+    static bool gpuProbed;
+    if (!gpuProbed && current >= 2 && !yogaCriticalPending()) {
         yogaSampleProgress(current, 21);
-        yoga_gpu_cx_probe();
+        gpuProbed = yoga_gpu_cx_probe();
     }
     yogaSampleProgress(current, 2);
     if ((reports >= 30 || reports % 10 == 0) && yoga_display_report)

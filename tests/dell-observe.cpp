@@ -100,11 +100,12 @@ struct Hardware {
             else assert(stretch==(txLen==3));
             ++commands;
             regs[base+off]=v;
-            if (read) assert(commands>=2 && !regs[base+0x610]);
+            if (read) assert(commands>=2 && !(regs[base+0x610]&~EcBus<Hardware>::rxBenign));
             if (mode==10 && read) assert(regs[base+0x40]==0x1000);
             regs[base+0x40]=!read && stretch && mode==10?0x1000:0;
-            regs[base+0x610]=mode==1?0x409:mode==2?0:mode==3?0x2001:read?0x08000081:0x40000041;
-            if(read) regs[base+0x804]=mode==4?0xa0000001:mode==6?0x90000003:0xb0000001;
+            const unsigned kept=mode==21 ? (regs[base+0x610]&0x08000080u) : 0u;
+            regs[base+0x610]=kept|(mode==1?0x409:mode==2?0:mode==3?0x2001:read?0x08000081:0x40000041);
+            if(read) regs[base+0x804]=mode==4?0xa0000001:mode==6?0x90000003:mode==21?0x80000001:0xb0000001;
             if((!read && (mode==11 || mode==13 || mode==15 || mode==17)) ||
                (read && (mode==12 || mode==16 || mode==18))) {
                 regs[base+0x40]=1;
@@ -122,9 +123,10 @@ struct Hardware {
                 regs[base+0x610]|=v==4?0x10:0x20;
             }
         } else if(off==0x618) {
-            assert(v && !(v&~regs[base+0x610]) && !(v&0x80000000));
+            assert(v && !(v&~regs[base+0x610]) && !(v&~EcBus<Hardware>::clearable));
             acks.push_back(v);
-            regs[base+0x610]&=~v;
+            const unsigned keep=(mode==21 ? 0x08000080u : 0u);
+            regs[base+0x610]=(regs[base+0x610]&~v)|(regs[base+0x610]&keep);
             if(mode==9) regs[base+0x800]=1;
         } else if(off==0x700) {
             tx.push_back(v);
@@ -198,13 +200,19 @@ int main() {
         assert(b.query(data)==EcResult::Occupied && !h.writes && !data);
         assert(b.query(data)==EcResult::Fatal && !h.writes);
     }
-    for(unsigned mode=10;mode<=20;++mode) {
+    for(unsigned mode=10;mode<=21;++mode) {
         Hardware h; h.mode=mode; EcBus<Hardware> b={};
         unsigned data=0;assert(b.open(h)==EcResult::Sample);
         auto result=b.query(data);
         if(mode==10) {
             assert(result==EcResult::Sample && data==0x02100eu && h.commands==2);
             assert(h.acks.back()==0x08000081 && !h.regs[ecEngine+0x610]);
+        } else if(mode==19) {
+            assert(result==EcResult::Sample && data==0x02100eu && h.commands==2);
+            assert(h.acks.back()==0x80000081u && !h.regs[ecEngine+0x610]);
+        } else if(mode==21) {
+            assert(result==EcResult::Sample && data==0x02100eu && h.commands==2);
+            assert((h.regs[ecEngine+0x610]&~EcBus<Hardware>::rxBenign)==0);
         } else if(mode==20) {
             assert(result==EcResult::Invalid && !data && h.drained==1);
         } else {
@@ -218,7 +226,37 @@ int main() {
             assert((h.controls==std::vector<unsigned>{4,2}));
             assert((h.regs[ecEngine+0x40]!=0)==(mode==18));
         } else assert(h.controls.empty());
-        if(mode==19) assert(h.regs[ecEngine+0x610]==0x80000000);
+    }
+    // Exact Snapshot 1597 real-silicon SE5 register profile across multi-second STMP+RFAN cycles,
+    // including sticky rxBenign (0x08000080) after 0x618 clear and RX_LAST tail=0 (0x80000001).
+    {
+        Hardware h;
+        h.mode=21;
+        h.regs[pin(20)]=h.regs[pin(21)]=7;
+        h.regs[votes+0x20]=0x8102afd0u;
+        h.regs[functional+0x62c]=0x4000u;
+        h.regs[functional+0x63c]=0x100001u;
+        h.regs[ecEngine+0x68]=0x303u;
+        h.regs[ecEngine+0x48]=0x71u;
+        h.regs[ecEngine+0x278]=0xa02c1au;
+        h.regs[ecEngine+0x610]=0u;
+        h.regs[ecEngine+0x614]=0x33c0007eu;
+        h.regs[ecEngine+0xe1c]=0u;
+        h.regs[ecEngine+0xe24]=16u<<16;
+        h.regs[ecEngine+0xe28]=32u<<16;
+        h.packing(4);
+        EcBus<Hardware> b={};
+        EcReport rep={}; rep.mode=unsigned(EcMode::Active);
+        for (unsigned temp : {459u, 666u, 725u}) {
+            assert(b.open(h)==EcResult::Sample && !b.added);
+            assert(b.sendTemp(temp)==EcResult::Sample);
+            rep.recordTemp(EcResult::Sample,temp,temp*1000);
+            b.rearm();
+            unsigned data=0;
+            assert(b.query(data)==EcResult::Sample && data==0x02100eu);
+            rep.record(EcResult::Sample,data,temp*1000+500);
+        }
+        assert(rep.stmpOk==3 && rep.socDC==725 && rep.ok==3 && !rep.broken && rep.rpm==3600);
     }
     for (unsigned mode=0;mode<10;++mode) {
         Hardware h; h.mode=mode;

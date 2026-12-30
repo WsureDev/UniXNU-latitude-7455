@@ -9,9 +9,12 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/IOService.h>
 #include <kern/task.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSIterator.h>
 
 static bool yogaGpuReadyForProbe;
 static bool yogaReadGpuStatus(uint32_t pa, uint32_t &value)
@@ -148,24 +151,34 @@ struct YogaDmaBuf {
     }
 };
 
-extern "C" void yoga_gpu_cx_probe(void);
-extern "C" void yoga_gpu_cx_probe(void)
+extern "C" bool yoga_gpu_cx_probe(void);
+extern "C" bool yoga_gpu_cx_probe(void)
 {
-    if (!__atomic_load_n(&yogaGpuReadyForProbe, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_load_n(&yogaGpuReadyForProbe, __ATOMIC_ACQUIRE)) return false;
+    auto hasService = [](const char *name) {
+        OSDictionary *matching = IOService::serviceMatching(name);
+        OSIterator *it = matching ? IOService::getMatchingServices(matching) : nullptr;
+        if (matching) matching->release();
+        if (!it) return false;
+        const bool found = it->getNextObject() != nullptr;
+        it->release();
+        return found;
+    };
+    if (!hasService("IOSurfaceRoot") || !hasService("IOMobileFramebuffer")) return false;
     unsigned live = 0;
     if (PE_parse_boot_argn("yoga-gpu-live", &live, sizeof(live)) && live == 1u) {
         (void)yoga_gpu_live_bringup();
-        return;
+        return true;
     }
     unsigned enabled = 0;
-    if (!PE_parse_boot_argn("yoga-cx-probe", &enabled, sizeof(enabled)) || enabled != 1) return;
+    if (!PE_parse_boot_argn("yoga-cx-probe", &enabled, sizeof(enabled)) || enabled != 1) return true;
     unsigned bringup = 0;
     PE_parse_boot_argn("yoga-gpu-bringup", &bringup, sizeof(bringup));
 
     auto *ccMap = yogaMapMmio(0x03d90000u, 0x10000u, 0);
     if (!ccMap) {
         IOLog("Yoga CX: no validated GPUCC mapping\n");
-        return;
+        return true;
     }
     auto *gccMap = yogaMapMmio(0x00171000u, 4096u, kIOMapReadOnly);
     auto *voteMap = yogaMapMmio(0x00152000u, 4096u, kIOMapReadOnly);
@@ -370,6 +383,7 @@ extern "C" void yoga_gpu_cx_probe(void)
               stage3.idr0 & 0xffu, stage3.idr1 & 0xffu, stage3.smrValidCount,
               stage3.smrFirstIdx, stage3.smrFirstVal, stage3.s2crFirstVal);
     }
+    return true;
 }
 
 class YogaAdrenoPlatform final : public IOService {

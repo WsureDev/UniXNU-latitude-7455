@@ -21,7 +21,13 @@ static unsigned displayReports, powerReports, pulses;
 extern "C" {
 void yoga_display_report() { ++displayReports; }
 void yoga_gpu_power_report() { ++powerReports; }
-void yoga_gpu_cx_probe() { assert(progress == ((2ULL << 8) | 21)); ++pulses; }
+bool yoga_gpu_cx_probe() {
+    const uint64_t rep = progress >> 8;
+    assert((progress & 255ULL) == 21ULL && rep >= 2ULL && rep <= 15ULL);
+    if (rep < 15ULL) return false; // Simulate 55s persistent Data replay before YogaAdrenoPlatform/FB ready.
+    ++pulses;
+    return true;
+}
 volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram_block_failures;
 volatile uint64_t ml_cpu_up_processors = 4095;
 volatile uint32_t armcpu_core_timer[12], armcpu_core_sgi[12], armcpu_cpu_init_completed;

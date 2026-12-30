@@ -784,6 +784,47 @@ cat /sys/class/power_supply/BAT*/uevent > battery.txt 2>/dev/null
 - 仓库不包含任何 Apple、Qualcomm 或戴尔的专有二进制；macOS 镜像由 CI 按官方公开渠道拉取，
   固件由贡献者自备。
 
+## Latitude 7455 · Snapshot 1597 verification, post-replay Adreno/AGX bringup and SE5 RX IRQ handling
+
+Hardware: `099c7a2` verified on Latitude 7455 in Snapshot 1597 (2026-12-30).
+Raising the desktop thermal guard to 80.0 C 3-strike (600 ms) / 85.0 C immediate
+completely eliminated the 73.5 s thermal shutdown: across the full 180.1 s boot
+with `launchd` and `mdworker_shared` driving all 12 Oryon cores to 3.42 GHz and
+committing 6,177 new Data journal records (`CommittedRecords=34257`,
+`NextBlock=388977`), TSENS peaked at `72.5 C` (`69.5/69.9/72.5/61.4 C`), settled
+around `65.8..66.6 C`, and durably committed `Thena deadline` with zero missed
+log saves. On real silicon QUP0 SE5 (`0x00b94000`, `pins=7/7`, `vote=0x8102afd0`,
+`s5=0x4000`, `parent=0x100001`, `proto=0x303`, `clk=0x71`, `scl=0xa02c1a`,
+`en=0x33c0007e`, `e1c=0`, `depth=16/32`, `4x8`), the first `STMP(0x01, 459)`
+(`45.9 C`) write succeeded (`stmp_ok=1, stmp_err=0`).
+
+Two issues blocked visible GUI entry and continuous 1 Hz EC updates in Snapshot
+1597, and both are resolved in this revision:
+
+1. **Post-replay Adreno X1-85 / `AGXAccelerator` readiness gate**:
+   `yogaSampleReport()` previously invoked `yoga_gpu_cx_probe()` only at
+   `current == 2` (`11.36 s`). When persistent Data replay runs (`54.96 s`,
+   finishing at `62.44 s`), `YogaAdrenoPlatform` (`yogaGpuReadyForProbe`),
+   `IOSurfaceRoot` and `NativeLegacyDisplay` (`IOMobileFramebuffer`) attach at
+   `62.45 s`, so `current == 2` returned early and never retried, leaving
+   `AGXAccelerator` unpublished (`WindowServer` timed out every 30.4 s with
+   `SIGABRT`). `yoga_gpu_cx_probe()` now returns `bool` gated on
+   `yogaGpuReadyForProbe`, `IOSurfaceRoot` and `IOMobileFramebuffer`, and
+   `yogaSampleReport()` retries on each tick from `report >= 2` until bringup
+   runs once (`~63.37 s` after persistent Data replay, 25 s before
+   `WindowServer` queries `AGXAccelerator`).
+2. **QUP0 SE5 RX completion status & non-destructive `RFAN(0)` handling**:
+   After `RFAN(0)`'s 3-byte read completed (`state=0`, FIFOs empty,
+   `controls=0`), `DellEc.h` required `SE_GENI_M_IRQ_STATUS (0x610) == 0` and
+   omitted bit 31 from `0x618` `clearable`, stopping with `reason=unclean
+   irq=8000081`. `DellEc.h` now includes bit 31 (`0x80000000`) in `clearable`,
+   permits benign idle RX status bits (`0x88000080`: `M_SEC_IRQ |
+   M_RX_FIFO_LAST | M_RX_IRQ`) once `M_CMD_DONE` and all error/control bits are
+   clear and both sequencers/FIFOs are idle, bounds 3-byte FIFO unpacking like
+   SE0 `DellGeni.h` when `RX_LAST` tail metadata is zero, and degrades any
+   idle-bus `RFAN(0)` failure in `Active` mode to `Invalid` so `STMP(0x01)`
+   temperature updates continue uninterrupted.
+
 ## Latitude 7455 · Snapshot 1394 verification, 80 C guard and active SoC Tj EC feed
 
 Hardware: `3420c4f` verified on Latitude 7455 in Snapshot 1394 (2026-12-30).

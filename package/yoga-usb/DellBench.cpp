@@ -837,6 +837,12 @@ void ecWorker(void *,wait_result_t) {
                 }
                 unsigned bytes=0;
                 EcResult qr=bus.query(bytes);
+                if (v.mode==unsigned(EcMode::Active) && didTemp && !v.broken &&
+                    qr==EcResult::Fatal && !bus.controls &&
+                    !(bus.lastIrq & (EcBus<EcIO>::errors & ~(EcBus<EcIO>::nack | EcBus<EcIO>::failure)))) {
+                    bool free=false;
+                    if (bus.idle(free) && free) qr=EcResult::Invalid;
+                }
                 now=xhci_now_us();
                 v.record(qr,bytes,now);
                 if (qr==EcResult::Occupied) stepBusy=true;
