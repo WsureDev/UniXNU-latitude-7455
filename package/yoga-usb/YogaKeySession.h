@@ -22,6 +22,7 @@ struct YogaKeySession {
         BagUuid,
         Invalid,
         Unsupported,
+        UnsupportedMode,
         NotReady,
     };
 
@@ -34,6 +35,10 @@ struct YogaKeySession {
     static constexpr uint32_t kSelBagUuid = 23;
     static constexpr uint32_t kSelExtendedDeviceState = 35;
     static constexpr uint32_t kSelGeneration = 40;
+    // FileVault / SEP SIDP ownership multiplexing (aks_fv_sidp_status, aks_fv_owners_exist).
+    // Returning UnsupportedMode (kIOReturnUnsupportedMode, 0xe00002e6) tells Setup Assistant
+    // and applekeystored that SEP SIDP mode is absent rather than corrupted/reformatted.
+    static constexpr uint32_t kSelFileVault = 84;
     static constexpr uint32_t kSelCacheFlow = 160;
 
     static constexpr uint64_t kUnlockedSinceBoot = 4;
@@ -82,6 +87,8 @@ struct YogaKeySession {
             return in == 2 && !out && hasInput ? Unwrap : Invalid;
         case kSelBagUuid:
             return !out ? BagUuid : Invalid;
+        case kSelFileVault:
+            return UnsupportedMode;
         default:
             return Unsupported;
         }

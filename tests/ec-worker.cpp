@@ -93,6 +93,7 @@ void dell_bootlog_row(const char *s,unsigned n) {
 int main(){
     // Explicit off via shortCheck or thena-ec=0.
     roots=true;
+    Thena::stopping=0; dell_request_stop(); assert(Thena::stopping==1); Thena::stopping=0;
     Thena::shortCheck=true; rfanOpt=nullptr; ecOpt=nullptr;
     ecConfigure();ecLaunch();dellEcRootsReady();ecStatus();
     assert(!threads && !accesses && line.find("init=off reason=disabled mode=off")!=std::string::npos);

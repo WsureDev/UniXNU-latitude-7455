@@ -942,3 +942,7 @@ static void ecStatus() {
         v.mode ? v.mode : m,valid,rpm,v.peak,fresh?v.raw:0u,v.ok,v.err,v.stmpOk,v.stmpErr,v.socDC,age,v.broken,unsigned(fresh));
     if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
 }
+extern "C" void dell_request_stop(void);
+extern "C" void dell_request_stop(void) {
+    Thena::set(Thena::stopping,1);
+}

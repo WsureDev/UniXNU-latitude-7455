@@ -9,6 +9,8 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <kern/task.h>
 #include <libkern/c++/OSArray.h>
@@ -454,9 +456,44 @@ static void yogaPublishPlatform(IOService *provider, IOService *service, const c
 }
 extern "C" IOService *yoga_keyevents_allocate(void);
 extern "C" IOService *yoga_watchdog_allocate(void);
+extern "C" void dell_request_stop(void);
+extern "C" void dell_bootlog_row(const char *, unsigned);
+extern "C" void yoga_bootlog_critical(void);
+
+static int32_t yogaPlatformPsci(uint32_t op, uint32_t arg)
+{
+    register uint64_t r0 __asm__("x0") = op;
+    register uint64_t r1 __asm__("x1") = arg;
+    register uint64_t r2 __asm__("x2") = 0;
+    register uint64_t r3 __asm__("x3") = 0;
+    __asm__ volatile("smc #0" : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) ::
+        "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
+    return static_cast<int32_t>(r0);
+}
+
+static int yogaPlatformHaltRestart(unsigned int type)
+{
+    if (type != kPEHaltCPU && type != kPERestartCPU) return 0;
+    dell_request_stop();
+    const int32_t rstFeatures = (type == kPERestartCPU) ? yogaPlatformPsci(0x8400000a, 0x84000009) : -1;
+    char row[96];
+    const int n = snprintf(row, sizeof(row),
+        "\nYoga PE: halt_restart type=%u reset_features=%d\n",
+        type, static_cast<int>(rstFeatures));
+    if (n > 0 && n < static_cast<int>(sizeof(row)))
+        dell_bootlog_row(row, static_cast<unsigned>(n));
+    yoga_bootlog_critical();
+    if (type == kPERestartCPU && rstFeatures >= 0) {
+        (void)yogaPlatformPsci(0x84000009, 0);
+    }
+    (void)yogaPlatformPsci(0x84000008, 0);
+    for (;;) { __asm__ volatile("wfi" ::: "memory"); }
+}
+
 extern "C" void yoga_start_services(IOService *, bool, bool);
 extern "C" void yoga_start_services(IOService *provider, bool events, bool watchdog)
 {
+    if (!PE_halt_restart) PE_halt_restart = yogaPlatformHaltRestart;
     if (watchdog) yogaPublishPlatform(provider, yoga_watchdog_allocate(), "WD status");
     if (events) yogaPublishPlatform(provider, yoga_keyevents_allocate(), "AKS software dev client (no SEP)");
     yogaPublishPlatform(provider, OSTypeAlloc(YogaAdrenoPlatform), "GPU resources only");

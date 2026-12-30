@@ -204,13 +204,20 @@ public:
             a->structureOutputSize = 0;
             rc = kIOReturnNotReady;
             break;
+        case YogaKeySession::UnsupportedMode:
+            a->scalarOutputCount = 0;
+            a->structureOutputSize = 0;
+            rc = kIOReturnUnsupportedMode;
+            break;
         case YogaKeySession::Unsupported:
             a->scalarOutputCount = 0;
             a->structureOutputSize = 0;
             break;
         }
-        static unsigned reports;
-        if (__atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 24)
+        static unsigned reports, fvReports;
+        if (__atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 24 ||
+            (selector == YogaKeySession::kSelFileVault &&
+             __atomic_fetch_add(&fvReports, 1u, __ATOMIC_RELAXED) < 8))
             IOLog("Yoga AKS: pid=%d selector=%u in=%u out=%u result=%x\n",
                   (int)proc_selfpid(), selector, inCount, outCount, (unsigned)rc);
         return rc;
