@@ -12,7 +12,7 @@ Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device reposi
 hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd16 仓库。
 
 > **目前仅限外置 USB-C 实验，EC 主动风扇控温已在实机跑通。** 机主在 `8dc27b3`（快照 2031）实测 291.4 秒：7 通道 `STMP(0x01..0x07)` 278/278 次写入零错误，`RFAN(0)` 由停止态 `0xFFFFFF` 转为有效运行态 `000001`，峰值温度压制在 **65.8°C** 并主动回落至 **54.7°C**；外置虚拟盘的 `DiskArbitration` 修复弹窗已消除。
-> `ba3a440`（快照 3361）实机确认 `YogaDataStore` 亚秒级恢复（`637 ms` 打开 `758,137` 页），内核内置 `unixnu-absentd`（PID 335）与 `.skipbuddy` 彻底解除 `AccessibilitySetup` / `CloudConfiguration`（DEP）阻塞，顺利点击通过离线联网确认与「数据与隐私」（`xid=1943`、`759,529` 页、稳态 **54.6°C**）；并精准定位进入「创建电脑账户」前失败重启的根因：上游种子镜像的 APFS `Data` 卷超级块 `apfs_role=0x0000`（未标记 `APFS_VOL_ROLE_DATA=0x0040`），导致 `Setup Assistant` 调用 `+[ADMSystem currentSystem]` 校验角色返回 `nil` 触发 `SIGTRAP`（退出码 `5`），随后 `loginwindow` 在 60 秒后执行重启。当前提交在 `YogaDataStore::open()` 挂载前原地幂等修正活动检查点 `Data` 卷 `apfs_role=0x0040` 并重算 Fletcher-64 校验和。详见[版本与实测记录](#机主复测与限时硬件检查)。
+> `ba3a440`（快照 3361）实机确认 `YogaDataStore` 亚秒级恢复（`637 ms` 打开 `758,137` 页），内核内置 `unixnu-absentd`（PID 335）与 `.skipbuddy` 彻底解除 `AccessibilitySetup` / `CloudConfiguration`（DEP）阻塞，顺利点击通过离线联网确认与「数据与隐私」（`xid=1943`、`759,529` 页、稳态 **54.6°C**）；并精准定位进入「创建电脑账户」前失败重启的根因：上游种子镜像的 APFS `Data` 卷超级块 `apfs_role=0x0000`（未标记 `APFS_VOL_ROLE_DATA=0x0040`），导致 `Setup Assistant` 调用 `+[ADMSystem currentSystem]` 校验角色返回 `nil` 触发 `SIGTRAP`（退出码 `5`），随后 `loginwindow` 在 60 秒后执行重启。`b0b1e8f`（快照 3632）进一步证实：在无 APFS Volume Group 的双容器结构下直接把盘面 `apfs_role` 设为 `0x0040` 会触发 `Sandbox.kext` 关闭 root translation（`_is_root_translation_enabled=0`），导致早期启动结束后的同步任务 `BootCacheControl tag`（PID 98）阻塞、`launchd` 无法拉起 `WindowServer`；而反汇编确认用户态 `ADMSystem`/`APFSVolumeRole` 与 `StorageKit`/`IASUtilities` 仅读取 `IORegistry` 中 `AppleAPFSVolume` 的 `"RoleValue"=0x0040` 与 `"Role"=("Data")`。当前提交在 `YogaDataStore::open()` 挂载前自动将盘面 `apfs_role` 幂等恢复为 `0x0000` 以保持早期启动兼容，并在早期启动完成后（`diskarbitrationd` / GUI 启动时）向 `IORegistry` 动态发布 `Data` 角色属性。详见[版本与实测记录](#机主复测与限时硬件检查)。
 > 旧版 `v0.1.0-stage1` 仍使用 Yoga 控制器地址。请勿用旧版工件判断本次修改是否生效。
 
 ## Hardware target
@@ -64,7 +64,7 @@ Board facts 的出处：主线 Linux
 | --- | --- | --- |
 | 外置 USB 引导试验 | 已在特定机器验证 | 机主本地分支使用左侧中间 USB-C 直连 JMicron 硬盘盒。上游预发布包使用不同控制器配置 |
 | 外置 Data 跨启动回放 | `3779155` 在 123.19 秒内回放 92,487 条日志，累计提交 119,031 条记录写满 4 GiB 日志 | 新增 16 GiB 原地页映射存储 `YogaDataStore`（`ydc`），首次引导自动无损迁移旧日志，后续覆盖写零空间膨胀且亚秒级恢复 |
-| 进入 macOS 图形设置 | `ba3a440` 已在 `637 ms` 恢复存储并顺利通过辅助功能、离线联网与数据与隐私页面 | 已在 `YogaDataStore` 打开期原地幂等补齐 APFS `Data` 卷 `APFS_VOL_ROLE_DATA (0x0040)` 角色，修复创建账户前 `+[ADMSystem currentSystem]` 失败重启 |
+| 进入 macOS 图形设置 | `ba3a440` 已在 `637 ms` 恢复存储并顺利通过辅助功能、离线联网与数据与隐私页面 | `YogaDataStore` 保持/自动恢复分容器盘面 `apfs_role=0x0000` 消除早期启动阻塞，并由内核在早期启动完成后向 `IORegistry` 发布 `Role=Data` / `RoleValue=0x0040` 以通过 `+[ADMSystem currentSystem]` 建号校验 |
 | 风扇与散热 | `8dc27b3` 七通道 `STMP(0x01..0x07)` 实机激活风扇（278/278 次成功） | 291.4 秒全程峰值仅 **65.8°C**，后段主动降温至 **54.7°C** |
 | 安装至内置 NVMe 或日常使用 | 暂停 | 当前测试仅限外置盘，未验证完整输入和电源管理 |
 

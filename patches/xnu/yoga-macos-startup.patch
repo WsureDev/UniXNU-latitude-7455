@@ -1,35 +1,7 @@
-diff --git a/bsd/kern/lockdown_mode.c b/bsd/kern/lockdown_mode.c
---- a/bsd/kern/lockdown_mode.c
-+++ b/bsd/kern/lockdown_mode.c
-@@ -39,6 +39,9 @@
-
- SYSCTL_DECL(_security_mac);
- SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state, CTLFLAG_RD | CTLFLAG_LOCKED, &lockdown_mode_state, 0, "Lockdown Mode state");
-+/* Darwin 26 callers use the public spelling. Both read the same state. */
-+SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state_public, CTLFLAG_RD | CTLFLAG_LOCKED,
-+    &lockdown_mode_state, 0, "Lockdown Mode state (public)");
-
- __startup_func
- void
-diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
---- a/bsd/kern/kern_sig.c
-+++ b/bsd/kern/kern_sig.c
-@@ -2122,6 +2122,11 @@
- 		return;
- 	}
-
-+	if (sig_proc == initproc && signum == SIGABRT) {
-+		printf("Yoga PID1 SIGABRT: sender=%d flavor=0x%x namespace=%u\n",
-+		    (int)proc_selfpid(), (unsigned)flavor,
-+		    signal_reason ? (unsigned)signal_reason->osr_namespace : 0u);
-+	}
- 	if ((flavor & (PSIG_VFORK | PSIG_THREAD)) == 0) {
- 		proc_knote(sig_proc, NOTE_SIGNAL | signum);
- 	}
 diff --git a/bsd/dev/random/randomdev.c b/bsd/dev/random/randomdev.c
 --- a/bsd/dev/random/randomdev.c
 +++ b/bsd/dev/random/randomdev.c
-@@ -194,6 +194,12 @@
+@@ -194,6 +194,12 @@ random_write(dev_t dev, struct uio *uio, __unused int ioflag)
  			break;
  		}
  		retCode = write_random(rdBuffer, (u_int)bytesToInput);
@@ -42,7 +14,7 @@ diff --git a/bsd/dev/random/randomdev.c b/bsd/dev/random/randomdev.c
  		if (retCode != 0) {
  			break;
  		}
-@@ -217,6 +223,11 @@
+@@ -217,6 +223,11 @@ random_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
  		read_random(buffer, (u_int)bytesToRead);
 
  		retCode = uiomove(buffer, (int)bytesToRead, uio);
@@ -54,84 +26,23 @@ diff --git a/bsd/dev/random/randomdev.c b/bsd/dev/random/randomdev.c
  		if (retCode != 0) {
  			break;
  		}
-diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
---- a/bsd/kern/kern_newsysctl.c
-+++ b/bsd/kern/kern_newsysctl.c
-@@ -666,6 +666,57 @@
- 	for (struct sysctl_oid_iterator it = sysctl_oid_iterator_begin(l); \
- 	        ((oidp) = sysctl_oid_iterator_next_system_order(&it)); )
-
-+/* Publish after the PRNG provider has registered. Never replace its counters. */
-+uint64_t yoga_user_reseeds;
-+void yoga_prng_publish(void);
-+void
-+yoga_prng_publish(void)
-+{
-+	static struct sysctl_oid_list fallback;
-+	static struct sysctl_oid parent = SYSCTL_STRUCT_INIT(_kern, OID_AUTO, prng,
-+	    CTLTYPE_NODE | CTLFLAG_RD, &fallback, 0, NULL, "N", "PRNG diagnostics");
-+	static struct sysctl_oid counter = SYSCTL_STRUCT_INIT(_kern, OID_AUTO, user_reseed_count,
-+	    CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED, &yoga_user_reseeds, 0,
-+	    sysctl_handle_quad, "Q", "Successful user reseeds");
-+	struct sysctl_oid *node, *child;
-+	const char *status = "no extension point";
-+
-+	lck_rw_lock_exclusive(&sysctl_geometry_lock);
-+	SYSCTL_OID_FOREACH_SYS_ORDER(node, &sysctl__kern_children) {
-+		if (!strcmp(node->oid_name, "prng")) {
-+			break;
-+		}
-+	}
-+	if (!node) {
-+		child = SLIST_FIRST(&sysctl__kern_children);
-+		if (!child || child->oid_number != OID_MUTABLE_ANCHOR) {
-+			goto out;
-+		}
-+		sysctl_register_oid_locked(&parent, &parent);
-+		node = &parent;
-+	}
-+	if ((node->oid_kind & CTLTYPE) != CTLTYPE_NODE || node->oid_handler || !node->oid_arg1) {
-+		goto out;
-+	}
-+	struct sysctl_oid_list *list = node->oid_arg1;
-+	SYSCTL_OID_FOREACH_SYS_ORDER(child, list) {
-+		if (!strcmp(child->oid_name, "user_reseed_count")) {
-+			status = "already present";
-+			goto out;
-+		}
-+	}
-+	child = SLIST_FIRST(list);
-+	if ((node->oid_kind & CTLFLAG_PERMANENT) && (!child || child->oid_number != OID_MUTABLE_ANCHOR)) {
-+		goto out;
-+	}
-+	counter.oid_parent = list;
-+	sysctl_register_oid_locked(&counter, &counter);
-+	status = node == &parent ? "random device only" : "added";
-+out:
-+	lck_rw_unlock_exclusive(&sysctl_geometry_lock);
-+	printf("Yoga PRNG: user_reseed_count %s\n", status);
-+}
-+
- /*
-  * "Staff-functions"
-  *
-@@ -2157,6 +2208,12 @@
- 	sysctl_create_user_req(&req, p, uap->old, oldlen, uap->new, newlen);
-
- 	error = userland_sysctl(TRUE, name, namelen + 1, oid, CTL_MAXNAME, &req, &oldlen);
-+	if (proc_pid(p) == 1 && (error || !strcmp(name, "security.mac.lockdown_mode_state_public"))) {
-+		static unsigned reports;
-+		if (!error || __atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) < 32) {
-+			printf("Yoga PID1 sysctl %.96s result=%d\n", name, error);
-+		}
-+	}
-
- 	kfree_data(name, namelen + 1);
-
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8413,28 +8413,317 @@
+@@ -2794,6 +2794,12 @@ cleanup_rosetta_fp:
+ 			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
+ 		}
+ 	}
++#if XNU_TARGET_OS_OSX
++	{
++		extern void yoga_try_publish_data_volume_ioreg_role(const char *comm);
++		yoga_try_publish_data_volume_ioreg_role(p->p_comm);
++	}
++#endif
+
+ #if CONFIG_DTRACE
+ 	dtrace_proc_exec(p);
+@@ -8453,28 +8459,358 @@ native_gpu_addon_parents(proc_t p, user_addr_t scratch, const char *path)
  }
  #if XNU_TARGET_OS_OSX
  #include <sys/xattr.h>   /* XATTR_NOSECURITY */
@@ -425,6 +336,47 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +	}
 +	printf("owner Data: .skipbuddy template status %d\n", skip_err);
 +}
++extern bool yoga_publish_apfs_data_role_ioreg(const char *bsd_name);
++void yoga_try_publish_data_volume_ioreg_role(const char *comm);
++void
++yoga_try_publish_data_volume_ioreg_role(const char *comm)
++{
++	static unsigned int yoga_data_ioreg_role_done;
++	static unsigned int yoga_data_ioreg_role_busy;
++	if (__atomic_load_n(&yoga_data_ioreg_role_done, __ATOMIC_ACQUIRE) || !comm) {
++		return;
++	}
++	if (strncmp(comm, "diskarbitrationd", 16) != 0 &&
++	    strcmp(comm, "WindowServer") != 0 &&
++	    strcmp(comm, "loginwindow") != 0 &&
++	    strcmp(comm, "Setup Assistant") != 0 &&
++	    strcmp(comm, "storagekitd") != 0) {
++		return;
++	}
++	if (__atomic_exchange_n(&yoga_data_ioreg_role_busy, 1u, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	if (!__atomic_load_n(&yoga_data_ioreg_role_done, __ATOMIC_ACQUIRE)) {
++		vnode_t vp = NULLVP;
++		if (vnode_lookup("/System/Volumes/Data", VNODE_LOOKUP_NOFOLLOW,
++		    &vp, vfs_context_kernel()) == 0 && vp != NULLVP) {
++			char bsd_name[64] = {};
++			mount_t mp = vnode_mount(vp);
++			const char *from = mp ? vfs_statfs(mp)->f_mntfromname : NULL;
++			if (from) {
++				if (strncmp(from, "/dev/", 5) == 0) {
++					from += 5;
++				}
++				strlcpy(bsd_name, from, sizeof(bsd_name));
++			}
++			vnode_put(vp);
++			if (bsd_name[0] != '\0' && yoga_publish_apfs_data_role_ioreg(bsd_name)) {
++				__atomic_store_n(&yoga_data_ioreg_role_done, 1u, __ATOMIC_RELEASE);
++			}
++		}
++	}
++	__atomic_store_n(&yoga_data_ioreg_role_busy, 0u, __ATOMIC_RELEASE);
++}
  static void
  native_owner_macos_hardware_volume(proc_t p, user_addr_t scratch)
  {
@@ -459,12 +411,99 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  }
  /*
   * macOS: +[IOGPUMetalDevice registerAcceleratorService:] loads <MetalPluginName>.bundle from the first of /Library/GPUBundles and
+diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
+--- a/bsd/kern/kern_newsysctl.c
++++ b/bsd/kern/kern_newsysctl.c
+@@ -666,6 +666,57 @@ sysctl_oid_iterator_next_system_order(struct sysctl_oid_iterator *it)
+ 	for (struct sysctl_oid_iterator it = sysctl_oid_iterator_begin(l); \
+ 	        ((oidp) = sysctl_oid_iterator_next_system_order(&it)); )
+
++/* Publish after the PRNG provider has registered. Never replace its counters. */
++uint64_t yoga_user_reseeds;
++void yoga_prng_publish(void);
++void
++yoga_prng_publish(void)
++{
++	static struct sysctl_oid_list fallback;
++	static struct sysctl_oid parent = SYSCTL_STRUCT_INIT(_kern, OID_AUTO, prng,
++	    CTLTYPE_NODE | CTLFLAG_RD, &fallback, 0, NULL, "N", "PRNG diagnostics");
++	static struct sysctl_oid counter = SYSCTL_STRUCT_INIT(_kern, OID_AUTO, user_reseed_count,
++	    CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED, &yoga_user_reseeds, 0,
++	    sysctl_handle_quad, "Q", "Successful user reseeds");
++	struct sysctl_oid *node, *child;
++	const char *status = "no extension point";
++
++	lck_rw_lock_exclusive(&sysctl_geometry_lock);
++	SYSCTL_OID_FOREACH_SYS_ORDER(node, &sysctl__kern_children) {
++		if (!strcmp(node->oid_name, "prng")) {
++			break;
++		}
++	}
++	if (!node) {
++		child = SLIST_FIRST(&sysctl__kern_children);
++		if (!child || child->oid_number != OID_MUTABLE_ANCHOR) {
++			goto out;
++		}
++		sysctl_register_oid_locked(&parent, &parent);
++		node = &parent;
++	}
++	if ((node->oid_kind & CTLTYPE) != CTLTYPE_NODE || node->oid_handler || !node->oid_arg1) {
++		goto out;
++	}
++	struct sysctl_oid_list *list = node->oid_arg1;
++	SYSCTL_OID_FOREACH_SYS_ORDER(child, list) {
++		if (!strcmp(child->oid_name, "user_reseed_count")) {
++			status = "already present";
++			goto out;
++		}
++	}
++	child = SLIST_FIRST(list);
++	if ((node->oid_kind & CTLFLAG_PERMANENT) && (!child || child->oid_number != OID_MUTABLE_ANCHOR)) {
++		goto out;
++	}
++	counter.oid_parent = list;
++	sysctl_register_oid_locked(&counter, &counter);
++	status = node == &parent ? "random device only" : "added";
++out:
++	lck_rw_unlock_exclusive(&sysctl_geometry_lock);
++	printf("Yoga PRNG: user_reseed_count %s\n", status);
++}
++
+ /*
+  * "Staff-functions"
+  *
+@@ -2194,6 +2245,12 @@ sys_sysctlbyname(proc_t p, struct sysctlbyname_args *uap, __unused int32_t *retv
+ 	sysctl_create_user_req(&req, p, uap->old, oldlen, uap->new, newlen);
+
+ 	error = userland_sysctl(TRUE, name, namelen + 1, oid, CTL_MAXNAME, &req, &oldlen);
++	if (proc_pid(p) == 1 && (error || !strcmp(name, "security.mac.lockdown_mode_state_public"))) {
++		static unsigned reports;
++		if (!error || __atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) < 32) {
++			printf("Yoga PID1 sysctl %.96s result=%d\n", name, error);
++		}
++	}
+
+ 	kfree_data(name, namelen + 1);
+
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -2122,6 +2122,11 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
+ 		return;
+ 	}
+
++	if (sig_proc == initproc && signum == SIGABRT) {
++		printf("Yoga PID1 SIGABRT: sender=%d flavor=0x%x namespace=%u\n",
++		    (int)proc_selfpid(), (unsigned)flavor,
++		    signal_reason ? (unsigned)signal_reason->osr_namespace : 0u);
++	}
+ 	if ((flavor & (PSIG_VFORK | PSIG_THREAD)) == 0) {
+ 		proc_knote(sig_proc, NOTE_SIGNAL | signum);
+ 	}
 diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
 --- a/bsd/kern/kern_trustcache.c
 +++ b/bsd/kern/kern_trustcache.c
-@@ -1332,8 +1332,33 @@
- 			num_static_trust_caches += 1;
- 		} else {
+@@ -1334,6 +1334,31 @@ load_static_trust_cache(void)
  			num_engineering_trust_caches += 1;
  		}
  	}
@@ -496,3 +535,74 @@ diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
 
  	printf("completed loading external trust cache modules\n");
  }
+diff --git a/bsd/kern/lockdown_mode.c b/bsd/kern/lockdown_mode.c
+--- a/bsd/kern/lockdown_mode.c
++++ b/bsd/kern/lockdown_mode.c
+@@ -39,6 +39,9 @@ int lockdown_mode_state = 0;
+
+ SYSCTL_DECL(_security_mac);
+ SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state, CTLFLAG_RD | CTLFLAG_LOCKED, &lockdown_mode_state, 0, "Lockdown Mode state");
++/* Darwin 26 callers use the public spelling. Both read the same state. */
++SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state_public, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &lockdown_mode_state, 0, "Lockdown Mode state (public)");
+
+ __startup_func
+ void
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -6950,3 +6950,54 @@ native_mobile_graphics_client_probe(void)
+ }
+ }
+ #endif
++
++#include <libkern/c++/OSContainers.h>
++
++extern "C" bool yoga_publish_apfs_data_role_ioreg(const char *bsd_name);
++extern "C" bool
++yoga_publish_apfs_data_role_ioreg(const char *bsd_name)
++{
++	if (!bsd_name || !bsd_name[0]) {
++		return false;
++	}
++	OSDictionary *matching = IOBSDNameMatching(bsd_name);
++	if (!matching) {
++		return false;
++	}
++	IOService *svc = IOService::copyMatchingService(matching);
++	matching->release();
++	if (!svc) {
++		return false;
++	}
++	const char *cls = svc->getMetaClass() ? svc->getMetaClass()->getClassName() : nullptr;
++	if (!svc->metaCast("AppleAPFSVolume")) {
++		IOLog("Yoga Data: %s matched %s (not AppleAPFSVolume)\n",
++		    bsd_name, cls ? cls : "?");
++		svc->release();
++		return false;
++	}
++	OSNumber *roleVal = OSNumber::withNumber(0x40ULL, 32);
++	OSString *roleStr = OSString::withCString("Data");
++	const OSObject *objs[1] = { roleStr };
++	OSArray *roleArr = roleStr ? OSArray::withObjects(objs, 1, 1) : nullptr;
++	bool ok = false;
++	if (roleVal && roleArr) {
++		ok = svc->setProperty("RoleValue", roleVal) &&
++		    svc->setProperty("Role", roleArr);
++	}
++	if (roleArr) {
++		roleArr->release();
++	}
++	if (roleStr) {
++		roleStr->release();
++	}
++	if (roleVal) {
++		roleVal->release();
++	}
++	svc->release();
++	if (ok) {
++		IOLog("Yoga Data: published IORegistry Role=Data RoleValue=0x0040 on %s (%s)\n",
++		    bsd_name, cls ? cls : "AppleAPFSVolume");
++	}
++	return ok;
++}

@@ -705,10 +705,13 @@ struct YogaDataStore {
         return len;
     }
 
-    // Upstream make-macos-data-seed.py formats the APFS Data seed without APFS_VOL_ROLE_DATA
-    // (0x0040), leaving apfs_superblock_t.apfs_role == 0x0000 and causing Setup Assistant's
-    // +[ADMSystem currentSystem] check to return nil before account creation. Idempotently
-    // upgrade the active checkpoint's Data APSB role to 0x0040 before IOKit publishes media.
+    // Split-container Stage 1 mounts Macintosh HD and Data from two separate APFS containers
+    // without an APFS volume group. Setting on-disk apfs_superblock_t.apfs_role to 0x0040 causes
+    // Sandbox.kext (_syscall_enable_root_translation / _hook_mount_notify_mount) to disable root
+    // path translation and hangs launchd's synchronous cache-tag BootCacheControl task before GUI.
+    // Keep on-disk Data APSB apfs_role == 0x0000 (idempotently clearing 0x0040 -> 0x0000 with a
+    // valid Fletcher-64 checksum before IOKit publishes media), while XNU publishes Role="Data"
+    // and RoleValue=0x0040 in IORegistry after early boot for ADMSystem / StorageKit.
     template<class Seed>
     bool ensureApfsDataRole(Seed &disk, YogaDataOverlay &cow, YogaDataJournal &legacy,
                             const uint8_t seedId[32]) {
@@ -929,11 +932,11 @@ struct YogaDataStore {
             if (memcmp(cand + 704, "Data\0", 5) != 0)
                 continue;
             const uint16_t role = getLe16(cand + 964);
-            if (role == 0x0000u) {
-                putLe16(cand + 964, 0x0040u);
+            if (role == 0x0040u) {
+                putLe16(cand + 964, 0x0000u);
                 putLe64(cand, apfsFletcher64(cand));
                 if (!writePage(apsbPaddr, cand)) return false;
-                printf("Yoga Data: upgraded APFS Data volume role 0x0000 -> 0x0040 at pblk=%llu xid=%llu\n",
+                printf("Yoga Data: cleared split-container APFS Data volume role 0x0040 -> 0x0000 at pblk=%llu xid=%llu\n",
                        static_cast<unsigned long long>(apsbPaddr),
                        static_cast<unsigned long long>(bestXid));
             }

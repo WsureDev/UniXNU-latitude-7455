@@ -596,12 +596,12 @@ static void apfsDataRoleTests() {
         st.cacheSets = 2;
     };
 
-    // 1. 16 GiB YogaDataStore: upgrades active checkpoint (xid=12, block 15) from 0x0000 -> 0x0040,
-    //    skips torn checkpoint (xid=13, block 19) and older block-0 checkpoint (xid=10, block 11),
-    //    and performs ZERO writes on subsequent boot (idempotent).
+    // 1. 16 GiB YogaDataStore: clears active split-container checkpoint (xid=12, block 15) from
+    //    0x0040 -> 0x0000, skips torn checkpoint (xid=13, block 19) and older block-0 checkpoint
+    //    (xid=10, block 11), and performs ZERO writes on subsequent boot (idempotent).
     {
         ApfsSeed seed;
-        buildSyntheticApfsSeed(seed, "Data", 0x0000u);
+        buildSyntheticApfsSeed(seed, "Data", 0x0040u);
         memset(disk, 0, sizeof disk);
         memset(storeMedia, 0, sizeof storeMedia);
         persist = true;
@@ -625,23 +625,23 @@ static void apfsDataRoleTests() {
         YogaDataJournal::Span span{check};
         bool oom = false;
         assert(st.transfer(seed, cow, j, id, &span, false, 15ULL * 4096, 4096, oom) == 4096);
-        assert(YogaDataStore::getLe16(check + 964) == 0x0040u);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0000u);
         assert(YogaDataStore::apfsValidObject(check));
         // Older xid=10 APSB (block 11) and torn xid=13 APSB (block 19) untouched:
         assert(st.transfer(seed, cow, j, id, &span, false, 11ULL * 4096, 4096, oom) == 4096);
-        assert(YogaDataStore::getLe16(check + 964) == 0x0000u);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0040u);
         assert(st.transfer(seed, cow, j, id, &span, false, 19ULL * 4096, 4096, oom) == 4096);
-        assert(YogaDataStore::getLe16(check + 964) == 0x0000u);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0040u);
         st.clear(); j.clear(); cow.clear();
         assert(!allocated);
 
-        // Second boot: resumed, apfs_role already 0x0040 -> zero store writes!
+        // Second boot: resumed, apfs_role already 0x0000 -> zero store writes!
         storeWriteCalls = 0;
         assert(st.open(seed, cow, j, id));
         assert(!st.migratedThisBoot && st.allocatedSlots == 1 && storeWriteCalls == 0);
         memset(check, 0, sizeof check);
         assert(st.transfer(seed, cow, j, id, &span, false, 15ULL * 4096, 4096, oom) == 4096);
-        assert(YogaDataStore::getLe16(check + 964) == 0x0040u && YogaDataStore::apfsValidObject(check));
+        assert(YogaDataStore::getLe16(check + 964) == 0x0000u && YogaDataStore::apfsValidObject(check));
         st.clear(); j.clear(); cow.clear();
         assert(!allocated);
 
@@ -653,10 +653,10 @@ static void apfsDataRoleTests() {
         assert(!allocated);
     }
 
-    // 2. Non-"Data" volume (e.g. "AppCryptex") with role 0x0000 must NOT be modified:
+    // 2. Clean Data seed already at role 0x0000 allocates ZERO slots:
     {
         ApfsSeed seed;
-        buildSyntheticApfsSeed(seed, "AppCryptex", 0x0000u);
+        buildSyntheticApfsSeed(seed, "Data", 0x0000u);
         memset(disk, 0, sizeof disk);
         memset(storeMedia, 0, sizeof storeMedia);
         storeActive = true;
@@ -670,10 +670,27 @@ static void apfsDataRoleTests() {
         assert(!allocated);
     }
 
-    // 3. Fallback YogaDataJournal (!storeEnabled) path also upgrades Data role to 0x0040:
+    // 3. Non-"Data" volume (e.g. "AppCryptex") with role 0x0040 must NOT be modified:
     {
         ApfsSeed seed;
-        buildSyntheticApfsSeed(seed, "Data", 0x0000u);
+        buildSyntheticApfsSeed(seed, "AppCryptex", 0x0040u);
+        memset(disk, 0, sizeof disk);
+        memset(storeMedia, 0, sizeof storeMedia);
+        storeActive = true;
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        configure(st);
+        assert(st.open(seed, cow, j, id));
+        assert(st.allocatedSlots == 0);
+        st.clear(); j.clear(); cow.clear();
+        assert(!allocated);
+    }
+
+    // 4. Fallback YogaDataJournal (!storeEnabled) path also clears Data role 0x0040 -> 0x0000:
+    {
+        ApfsSeed seed;
+        buildSyntheticApfsSeed(seed, "Data", 0x0040u);
         memset(disk, 0, sizeof disk);
         storeActive = false;
         persist = true;
@@ -685,7 +702,7 @@ static void apfsDataRoleTests() {
         YogaDataJournal::Span span{check};
         bool oom = false;
         assert(st.transfer(seed, cow, j, id, &span, false, 15ULL * 4096, 4096, oom) == 4096);
-        assert(YogaDataStore::getLe16(check + 964) == 0x0040u && YogaDataStore::apfsValidObject(check));
+        assert(YogaDataStore::getLe16(check + 964) == 0x0000u && YogaDataStore::apfsValidObject(check));
         st.clear(); j.clear(); cow.clear();
         assert(!allocated);
     }
@@ -693,7 +710,7 @@ static void apfsDataRoleTests() {
     storeActive = false;
     memset(disk, 0, sizeof disk);
     memset(storeMedia, 0, sizeof storeMedia);
-    puts("PASS APFS Data volume role 0x0000 -> 0x0040 checkpoint validation, Fletcher-64, idempotence and fault guards");
+    puts("PASS APFS Data volume role 0x0040 -> 0x0000 split-container checkpoint healing");
 }
 static void gpuBringupTests() {
     auto allocAligned = [](size_t n) -> uint8_t * {
