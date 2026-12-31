@@ -50,7 +50,42 @@ static void SHA256_Update(SHA256_CTX *c, const void *p, size_t n) {
 static void SHA256_Final(uint8_t *p, SHA256_CTX *c) { memset(p, 0, 32); memcpy(p, c, 4); }
 extern "C" uint64_t xhci_now_us() { return 0; }
 #include "YogaDataJournal.h"
+#include "YogaDataStore.h"
 static uint8_t disk[64][4096];
+static constexpr uint32_t kTestStoreBlocks = 2100;
+static uint8_t storeMedia[kTestStoreBlocks][4096];
+static bool storeActive = false, storeOpenOk = true, denyJournalReads = false;
+static int failStoreWriteBlock = -1, failStoreReadBlock = -1;
+static unsigned failStoreSyncAt = 0, storeSyncCalls = 0, storeWriteCalls = 0, storeReadCalls = 0;
+bool yogaRootsReady() { return false; }
+bool yogaStoreOpen(bool &enabled) {
+    if (!storeOpenOk) return false;
+    enabled = storeActive;
+    return true;
+}
+bool yogaStoreIO(bool write, uint32_t block, uint8_t *p, uint32_t n) {
+    assert(storeActive && block >= 1 && n >= 1 && n <= 16 && block + n <= kTestStoreBlocks - 1);
+    if (write) {
+        ++storeWriteCalls;
+        if (failStoreWriteBlock >= 0 &&
+            int(block) <= failStoreWriteBlock && failStoreWriteBlock < int(block + n))
+            return false;
+        memcpy(storeMedia[block], p, n * 4096);
+    } else {
+        ++storeReadCalls;
+        if (failStoreReadBlock >= 0 &&
+            int(block) <= failStoreReadBlock && failStoreReadBlock < int(block + n))
+            return false;
+        memcpy(p, storeMedia[block], n * 4096);
+    }
+    return true;
+}
+bool yogaStoreSync() {
+    assert(storeActive);
+    ++storeSyncCalls;
+    if (failStoreSyncAt && storeSyncCalls == failStoreSyncAt) return false;
+    return true;
+}
 static int fail = -1;
 static unsigned readCount, failRead;
 static unsigned statusMode,statusCursor;
@@ -59,6 +94,8 @@ void dellDataStatus(unsigned mode,unsigned cursor) {statusMode=mode;statusCursor
 bool yogaJournalOpen(bool &enabled) { enabled = persist; return true; }
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *p, uint32_t n) {
     assert(block && n && n<=16);
+    assert(!(write && storeActive));
+    if (!write && denyJournalReads) return false;
     if (!write && ++readCount==failRead) return false;
     if (block==YogaDataJournal::end-3) {
         assert(n==3 && !write); memset(p,0,3*4096); return true;
@@ -178,6 +215,213 @@ static void setupRecoveryTests() {
     disk[1][3]^=1;j=restart(false,0);j.clear();
     cow.clear();assert(!allocated && !oom);
     puts("PASS Setup Data volatile boot, commit, recovery after missing header, shorter append, replay, different seed and torn record");
+}
+static void dataStoreTests() {
+    Seed seed = {};
+    memset(seed.first, 0x33, 4096);
+    uint8_t id[32] = {};
+    id[0] = 0x5a; id[31] = 0xa5;
+    memset(disk, 0, sizeof disk);
+    memset(storeMedia, 0, sizeof storeMedia);
+    persist = true;
+    storeActive = false;
+    storeOpenOk = true;
+    denyJournalReads = false;
+    fail = -1;
+    failRead = 0;
+    failStoreWriteBlock = failStoreReadBlock = -1;
+    failStoreSyncAt = storeSyncCalls = storeWriteCalls = storeReadCalls = 0;
+    budget = 100000;
+
+    // 1. Seed a legacy journal with repeated overwrites, sub-page 512B writes, and multi-page writes.
+    {
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        assert(j.open(seed, cow, id));
+        uint8_t buf[16384];
+        YogaDataJournal::Span span{buf};
+        bool oom = false;
+        memset(buf, 0x11, 16384);
+        assert(j.transfer(seed, cow, id, &span, true, 0, 16384, oom) == 16384);
+        for (uint8_t v : {uint8_t(0x22), uint8_t(0x44), uint8_t(0x77)}) {
+            memset(buf, v, 4096);
+            assert(j.transfer(seed, cow, id, &span, true, 4096, 4096, oom) == 4096);
+        }
+        memset(buf, 0x99, 512);
+        assert(j.transfer(seed, cow, id, &span, true, 512, 512, oom) == 512);
+        memset(buf, 0xab, 1024);
+        assert(j.transfer(seed, cow, id, &span, true, 10ULL * 4096 + 1536, 1024, oom) == 1024);
+        assert(j.cursor == 16);
+        j.clear();
+        cow.clear();
+        assert(!allocated);
+    }
+    uint8_t journalSnapshot[sizeof disk];
+    memcpy(journalSnapshot, disk, sizeof disk);
+
+    auto configure = [](YogaDataStore &st) {
+        st.totalBlocks = 1029; // 0 anchor, 1 super, 2 dir (1024 slots), 3..1026 data, 1027 pad, 1028 anchor
+        st.dirStart = 2;
+        st.dirBlocks = 1;
+        st.dataStart = 3;
+        st.maxSlots = 1024;
+        st.cacheSets = 2; // 8 cached pages (4-way) to exercise eviction heavily
+    };
+
+    // 2. Simulate power-loss mid-migration (before block 1 YOGASUP1 superblock write):
+    //    must fail closed, leave journal untouched, and cleanly re-migrate on the next boot.
+    storeActive = true;
+    failStoreWriteBlock = 1;
+    {
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        configure(st);
+        assert(!st.open(seed, cow, j, id));
+        assert(statusMode == 3 && !storeMedia[1][0]);
+        assert(!memcmp(disk, journalSnapshot, sizeof disk));
+        st.clear();
+        j.clear();
+        cow.clear();
+        assert(!allocated);
+    }
+    failStoreWriteBlock = -1;
+
+    // 3. Complete lossless migration, verify temporary YogaDataOverlay RAM is freed,
+    //    and perform extensive overwrites + new writes with 4-way cache eviction.
+    {
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        configure(st);
+        assert(st.open(seed, cow, j, id));
+        // Only 5 unique dirty pages (0, 1, 2, 3, 10) out of 15 cumulative journal blocks!
+        assert(st.migratedThisBoot && st.allocatedSlots == 5 && st.initialSlots == 5);
+        assert(st.importedRecords == 6 && st.importedBlocks == 15);
+        assert(cow.resident == 0 && statusMode == 4 && statusCursor == 6);
+
+        uint8_t ioBuf[32768];
+        YogaDataJournal::Span span{ioBuf};
+        bool oom = false;
+        memset(ioBuf, 0, sizeof ioBuf);
+        assert(st.transfer(seed, cow, j, id, &span, false, 0, 16384, oom) == 16384);
+        assert(ioBuf[0] == 0x11 && ioBuf[512] == 0x99 && ioBuf[1023] == 0x99 && ioBuf[1024] == 0x11);
+        assert(ioBuf[4096] == 0x77 && ioBuf[8191] == 0x77 && ioBuf[8192] == 0x11 && ioBuf[12288] == 0x11);
+
+        memset(ioBuf, 0, 4096);
+        assert(st.transfer(seed, cow, j, id, &span, false, 10ULL * 4096, 4096, oom) == 4096);
+        assert(ioBuf[1535] == 0 && ioBuf[1536] == 0xab && ioBuf[2559] == 0xab && ioBuf[2560] == 0);
+        // Unmodified page 5 reads zeros; unmodified page 0 was modified, check high unmodified page:
+        assert(st.transfer(seed, cow, j, id, &span, false, 500ULL * 4096, 4096, oom) == 4096);
+        assert(ioBuf[0] == 0 && ioBuf[4095] == 0);
+
+        // Overwrite page 1 fifty times: allocatedSlots MUST stay 5!
+        for (unsigned iter = 0; iter < 50; ++iter) {
+            memset(ioBuf, int(0xc0 + (iter & 15)), 4096);
+            assert(st.transfer(seed, cow, j, id, &span, true, 4096, 4096, oom) == 4096 && !oom);
+            assert(st.allocatedSlots == 5 && statusMode == 4 && statusCursor == 6);
+        }
+
+        // Write 40 distinct new pages (5x the 8-page cache!) across a 64 GiB offset (> 32-bit byte offset).
+        const uint64_t highBase = 40ULL * 1024 * 1024 * 1024; // 40 GiB offset
+        for (unsigned p = 0; p < 40; ++p) {
+            memset(ioBuf, int((p * 7 + 3) & 0xff), 4096);
+            assert(st.transfer(seed, cow, j, id, &span, true, highBase + uint64_t(p) * 4096, 4096, oom) == 4096);
+        }
+        assert(st.allocatedSlots == 45 && statusCursor == 46);
+        // Sub-page 512-byte merge onto evicted page (highBase + 0):
+        memset(ioBuf, 0xee, 512);
+        assert(st.transfer(seed, cow, j, id, &span, true, highBase + 1024, 512, oom) == 512);
+        assert(st.allocatedSlots == 45);
+
+        // Coalesced 8-page (32 KiB) read across evicted pages:
+        memset(ioBuf, 0, sizeof ioBuf);
+        assert(st.transfer(seed, cow, j, id, &span, false, highBase, 32768, oom) == 32768);
+        assert(ioBuf[0] == 3 && ioBuf[1023] == 3 && ioBuf[1024] == 0xee && ioBuf[1535] == 0xee && ioBuf[1536] == 3);
+        for (unsigned p = 1; p < 8; ++p)
+            assert(ioBuf[p * 4096] == uint8_t((p * 7 + 3) & 0xff));
+
+        // Legacy journal was NEVER modified by even 1 byte!
+        assert(!memcmp(disk, journalSnapshot, sizeof disk));
+        st.clear();
+        j.clear();
+        cow.clear();
+        assert(!allocated);
+    }
+
+    // 4. Subsequent boot (resumed): forbid ALL legacy journal body reads to prove
+    //    boot does NOT replay the 4 GiB journal and opens in O(dirBlocks) reads!
+    denyJournalReads = true;
+    {
+        // Also simulate an interrupted crash allocation leaving an out-of-order sector entry in dir block 0:
+        auto *dirWords = reinterpret_cast<uint32_t *>(storeMedia[2]);
+        assert(dirWords[44] != 0 && dirWords[45] == 0);
+        dirWords[48] = YogaDataStore::kDirValidBit | 999u; // torn tail entry after zero at [45]
+
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        configure(st);
+        storeReadCalls = 0;
+        assert(st.open(seed, cow, j, id));
+        assert(!st.migratedThisBoot && st.allocatedSlots == 45 && storeReadCalls == 2);
+        assert(dirWords[48] == 0); // healed on disk!
+
+        uint8_t check[4096] = {};
+        YogaDataJournal::Span span{check};
+        bool oom = false;
+        const uint64_t highBase = 40ULL * 1024 * 1024 * 1024;
+        assert(st.transfer(seed, cow, j, id, &span, false, highBase, 4096, oom) == 4096);
+        assert(check[0] == 3 && check[1024] == 0xee && check[2000] == 3);
+        assert(st.transfer(seed, cow, j, id, &span, false, 4096, 4096, oom) == 4096);
+        assert(check[0] == uint8_t(0xc0 + (49 & 15)));
+
+        // Corrupt directory entry (invalid bit missing) must be refused on open:
+        st.clear(); j.clear(); cow.clear();
+        dirWords[10] &= ~YogaDataStore::kDirValidBit;
+        assert(!st.open(seed, cow, j, id) && statusMode == 3);
+        st.clear(); j.clear(); cow.clear();
+        dirWords[10] |= YogaDataStore::kDirValidBit;
+
+        // Wrong seed ID must be refused without touching store:
+        uint8_t wrongSeed[32] = {};
+        assert(!st.open(seed, cow, j, wrongSeed) && statusMode == 3);
+        st.clear(); j.clear(); cow.clear();
+        assert(!allocated);
+    }
+
+    // 5. Store capacity boundary: when all maxSlots are allocated, overwrites of
+    //    existing mapped pages STILL succeed, while allocating a new page fails closed.
+    {
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        configure(st);
+        assert(st.open(seed, cow, j, id));
+        uint8_t pageBuf[4096];
+        YogaDataJournal::Span span{pageBuf};
+        bool oom = false;
+        for (uint32_t s = st.allocatedSlots; s < st.maxSlots; ++s) {
+            memset(pageBuf, int(s & 0xff), 4096);
+            assert(st.transfer(seed, cow, j, id, &span, true, (2000ULL + s) * 4096, 4096, oom) == 4096);
+        }
+        assert(st.allocatedSlots == st.maxSlots);
+        // Overwriting already-mapped page 1 at 100% slot occupancy STILL succeeds!
+        memset(pageBuf, 0x5c, 4096);
+        assert(st.transfer(seed, cow, j, id, &span, true, 4096, 4096, oom) == 4096);
+        // Allocating 1 more unmapped page fails closed and poisons future I/O:
+        assert(st.transfer(seed, cow, j, id, &span, true, 999999ULL * 4096, 4096, oom) == 0);
+        assert(statusMode == 3 && st.failed);
+        assert(st.transfer(seed, cow, j, id, &span, false, 4096, 4096, oom) == 0);
+        st.clear(); j.clear(); cow.clear();
+        assert(!allocated);
+    }
+
+    denyJournalReads = false;
+    storeActive = false;
+    memset(disk, 0, sizeof disk);
+    memset(storeMedia, 0, sizeof storeMedia);
+    puts("PASS 16 GiB YogaDataStore migration, power-loss retry, O(1) resume, in-place overwrite, 4-way cache eviction and corruption guards");
 }
 static void gpuBringupTests() {
     auto allocAligned = [](size_t n) -> uint8_t * {
@@ -644,7 +888,7 @@ int main() {
     assert(!YogaAdreno::registerAddress(0x03d00000, 1, addr));
     assert(!YogaAdreno::registerAddress(0, 0, addr));
     assert(!strcmp(YogaAdreno::probe([](const char *, uint32_t &) { return false; }), "chip-id"));
-    cacheTests(); prefetchTests(); journalTests(); setupRecoveryTests(); gpuBringupTests();
+    cacheTests(); prefetchTests(); journalTests(); setupRecoveryTests(); dataStoreTests(); gpuBringupTests();
     puts("Journal recovery, cache, GPU bringup and governor PASS");
     Seed seed;
     memset(seed.first, 42, 4096);

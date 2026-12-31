@@ -34,12 +34,12 @@ with tempfile.TemporaryDirectory() as tmp:
     ram = m.OUTPUT/'NativeRamBlock.cpp'
     ram.write_text(m.adapt_ram_block((up/'drivers/RamBlock/NativeRamBlock.cpp').read_text()))
     ordered(ram,'#include <IOKit/storage/IOStorageProtocolCharacteristics.h>',
-            '#include <libkern/c++/OSBoolean.h>',
+            '#include <libkern/c++/OSBoolean.h>', '#include "YogaDataStore.h"',
             'if (!IOBlockStorageDevice::start(provider)) return false;',
             'kIOPropertyInternalKey', 'kIOPropertyPhysicalInterconnectTypeVirtual',
             'setProperty(kIOPropertyProtocolCharacteristicsKey, protocol)',
             'setProperty("autodiskmount", kOSBooleanFalse)', 'if (!identified) return false;',
-            'if (!isBig || !journal.open(', 'return false;', 'native_ram_block_ready = 1;', 'registerService();')
+            'if (!isBig || !dataStore.open(', 'return false;', 'native_ram_block_ready = 1;', 'registerService();')
     ordered(m.OUTPUT/'NativeUfs.cpp','#include <libkern/c++/OSBoolean.h>',
             'bool NativeUfsBlock::start (IOService *provider)',
             'setProperty (kIOPropertyProtocolCharacteristicsKey, protocol) &&',

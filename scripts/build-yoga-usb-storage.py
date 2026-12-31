@@ -208,7 +208,7 @@ def adapt_ram_block(native):
                      '#include <IOKit/storage/IOStorageProtocolCharacteristics.h>\n'
                      '#include <libkern/c++/OSBoolean.h>')
     native = replace(native, '#include "SparseDisk.h"',
-                     '#include "SparseDisk.h"\n#include "YogaDataOverlay.h"\n#include "YogaDataJournal.h"')
+                     '#include "SparseDisk.h"\n#include "YogaDataOverlay.h"\n#include "YogaDataJournal.h"\n#include "YogaDataStore.h"')
     native = replace(native, '  if (!IOBlockStorageDevice::start(provider)) return false;',
                      '''  if (!IOBlockStorageDevice::start(provider)) return false;
   OSDictionary *protocol = OSDictionary::withCapacity(2);
@@ -223,13 +223,15 @@ def adapt_ram_block(native):
   OSSafeReleaseNULL(location);
   OSSafeReleaseNULL(protocol);
   if (!identified) return false;''')
-    native = replace(native, '  bool isBig = false;', '  bool isBig = false;\n  YogaDataOverlay yogaData;\n  YogaDataJournal journal;')
+    native = replace(native, '  bool isBig = false;', '  bool isBig = false;\n  YogaDataOverlay yogaData;\n  YogaDataJournal journal;\n  YogaDataStore dataStore;')
     native = replace(native, '  memcpy(native_ram_block_seed_sha256,seedHash,32);',
-                     '''  if (!isBig || !journal.open(big, yogaData, seedHash)) {
-    printf("Yoga Data: journal rejected at block %u\\n", journal.cursor);
+                     '''  if (!isBig || !dataStore.open(big, yogaData, journal, seedHash)) {
+    printf("Yoga Data: storage rejected at block %u slots=%u\\n", journal.cursor, dataStore.allocatedSlots);
     return false;
   }
-  if (isBig) printf("Yoga Data: journal enabled=%u next=%u\\n", (unsigned)journal.enabled, journal.cursor);
+  if (isBig) printf("Yoga Data: store=%u journal=%u slots=%u next=%u\\n",
+                    (unsigned)dataStore.storeEnabled, (unsigned)journal.enabled,
+                    dataStore.allocatedSlots, journal.cursor);
   memcpy(native_ram_block_seed_sha256,seedHash,32);''')
     start = native.index('  if(isBig && !direct) {')
     end = native.index('  if(sparse.pages||isBig){', start)
@@ -238,18 +240,18 @@ def adapt_ram_block(native):
     native = native[:start] + '''  bool firstWrite = false;
   if (isBig && !direct) {
     const bool write = buffer->getDirection() == kIODirectionOut;
-    actual = journal.transfer(big, yogaData, seedHash, buffer, write, block * 512, bytes, noMemory);
+    actual = dataStore.transfer(big, yogaData, journal, seedHash, buffer, write, block * 512, bytes, noMemory);
     firstWrite = write && actual == bytes && !yogaData.reported;
     if (firstWrite) yogaData.reported = true;
     __atomic_fetch_add(write ? &native_ram_block_writes : &native_ram_block_reads, 1, __ATOMIC_RELAXED);
-    native_ram_block_resident_bytes = big.resident + yogaData.resident;
+    native_ram_block_resident_bytes = big.resident + yogaData.resident + dataStore.resident;
   } else ''' + native[end:].lstrip()
     native = replace(native, '  completion->action(completion->target, completion->parameter, status, actual);',
-                     '''  if (firstWrite) printf("Yoga Data: first write completed, durable=%u %llu bytes\\n", (unsigned)journal.enabled, (unsigned long long)actual);
+                     '''  if (firstWrite) printf("Yoga Data: first write completed, durable=%u %llu bytes\\n", (unsigned)(dataStore.durable() || journal.enabled), (unsigned long long)actual);
   if (status) printf("Yoga Data: block=%llu actual=%llu/%llu status=0x%x\\n",
                      (unsigned long long)block, (unsigned long long)actual, (unsigned long long)bytes, (unsigned)status);
   completion->action(completion->target, completion->parameter, status, actual);''')
-    return replace(native, 'void NativeRamBlock::free()\n{', 'void NativeRamBlock::free()\n{\n  journal.clear();\n  yogaData.clear();')
+    return replace(native, 'void NativeRamBlock::free()\n{', 'void NativeRamBlock::free()\n{\n  dataStore.clear();\n  journal.clear();\n  yogaData.clear();')
 
 
 def adapt_runtime():

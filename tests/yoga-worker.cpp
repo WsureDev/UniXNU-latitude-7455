@@ -109,11 +109,21 @@ int main(int argc, char **argv) {
     assert(!setupDataSpan(first,120831998,4235008,38348545,38348800,1027));
     assert(!setupDataSpan(first,120831998,4235008,38348544,38348801,1027));
     assert(!setupDataSpan(first,120831998,4235008,38348544,38348800,1028));
+    constexpr uint64_t jLba=38357760, storeFirst=46746368, storeLast=120829952-33554432;
+    auto validStore=[](uint64_t sAt){
+        return setupStoreSpan(sAt,jLba,120831998,4235008,38348544,38348800,1027);
+    };
+    assert(validStore(storeFirst) && validStore(storeLast));
+    assert(!validStore(jLba) && !validStore(storeFirst-256) && !validStore(storeFirst+8) && !validStore(storeLast+256));
     dellDataStatus(2,503);
     dellDataStatus(2,721);
-    assert(setupDataState==((2ull<<40)|(503ull<<20)|721));
+    assert(setupDataState==((2ull<<56)|(503ull<<28)|721));
     dellDataStatus(3,721);dellDataStatus(2,909);
-    assert(setupDataState==((3ull<<40)|(503ull<<20)|721));
+    assert(setupDataState==((3ull<<56)|(503ull<<28)|721));
+    setupDataState=0;
+    dellDataStatus(4,500001);
+    dellDataStatus(4,4190209);
+    assert(setupDataState==((4ull<<56)|(500001ull<<28)|4190209));
     setupDataState=0;
     storage.buffer = dma;
     logBlocks = kFileBlocks;

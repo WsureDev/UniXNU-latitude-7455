@@ -267,18 +267,19 @@ IOReturn yogaUsbRead4k(uint8_t lun, uint64_t lba, uint32_t blocks, void *buffer)
 
 // Storage updates are serialized by the RAM block gate. The log worker
 // takes an atomic summary. It never locks or reads the Data volume.
-// Bits 0..19 are the first free block. Bits 20..39 are the first free
-// block at open. 0 unexamined, 1 volatile, 2 journal active, 3 failed.
+// Bits 0..27 are the first free block/slot. Bits 28..55 are the first free
+// block/slot at open. Bits 56..63: 0 unexamined, 1 volatile, 2 journal, 3 failed, 4 store.
 namespace { uint64_t setupDataState; YogaDataGate dataGate; }
 extern "C" uint64_t dell_bench_origin(void);
 extern "C" bool yoga_data_finished(bool started);
 extern "C" bool yoga_data_finished(bool started)
 {
-    char lba[32]={}, id[64]={};
+    char lba[32]={}, id[64]={}, store[32]={};
     const bool address=PE_parse_boot_arg_str("yoga-data-lba",lba,sizeof lba);
     const bool key=PE_parse_boot_arg_str("yoga-data-id",id,sizeof id);
-    const unsigned seen=unsigned(__atomic_load_n(&setupDataState,__ATOMIC_ACQUIRE)>>40);
-    return YogaDataGate::ready(dataGate.finish(dell_bench_origin(),xhci_now_us(),started,address,key,seen));
+    const bool directStore=PE_parse_boot_arg_str("ydc",store,sizeof store);
+    const unsigned seen=unsigned(__atomic_load_n(&setupDataState,__ATOMIC_ACQUIRE)>>56);
+    return YogaDataGate::ready(dataGate.finish(dell_bench_origin(),xhci_now_us(),started,address,key,seen,directStore));
 }
 
 bool yogaAllowPublish()
@@ -300,10 +301,11 @@ void dellDataStatus(unsigned mode,unsigned cursor);
 void dellDataStatus(unsigned mode,unsigned cursor)
 {
     const uint64_t old=__atomic_load_n(&setupDataState,__ATOMIC_RELAXED);
-    if((old>>40)==3)return;
-    const uint64_t prior=(old>>20)&0xfffffu;
-    const uint64_t initial=prior ? prior : cursor;
-    const uint64_t summary=(uint64_t(mode)<<40)|(initial<<20)|cursor;
+    if((old>>56)==3)return;
+    const uint64_t capped=cursor & 0xfffffffULL;
+    const uint64_t prior=(old>>28)&0xfffffffULL;
+    const uint64_t initial=prior ? prior : capped;
+    const uint64_t summary=(uint64_t(mode)<<56)|(initial<<28)|capped;
     __atomic_store_n(&setupDataState,summary,__ATOMIC_RELEASE);
 }
 
@@ -320,7 +322,7 @@ extern "C" void dell_root_status(unsigned saved)
     if (n > 0 && n < int(sizeof text)) dell_bootlog_row(text, unsigned(n));
     const uint64_t st=__atomic_load_n(&setupDataState,__ATOMIC_ACQUIRE);
     const int dataN=snprintf(text,sizeof text,"\nThena data mode=%u opened=%u next=%u\n",
-                             unsigned(st>>40),unsigned((st>>20)&0xfffff),unsigned(st&0xfffff));
+                             unsigned(st>>56),unsigned((st>>28)&0xfffffffu),unsigned(st&0xfffffffu));
     if (dataN>0 && dataN<int(sizeof text)) dell_bootlog_row(text,unsigned(dataN));
 }
 
@@ -395,9 +397,14 @@ bool yogaUsbLogSync()
 
 namespace {
 uint64_t journalSector;
+uint64_t storeSector;
 constexpr uint32_t journalBlocks = 1048576;
+constexpr uint32_t storeBlocks = 4194304;
+constexpr uint64_t exfatHeapSector = 4233216ULL;
+constexpr uint64_t sectorsPerCluster = 256ULL;
 // Only this Dell enclosure layout can opt into the existing append-only
-// journal. Leave every 128 KiB cluster touched by root, ZAP or log alone.
+// journal and 16 GiB in-place store. Leave every 128 KiB cluster touched by
+// root, ZAP, log or the immutable 4 GiB journal completely alone.
 // These are LBAs on the verified 512-byte JMicron USB device, never NVMe.
 static bool setupDataSpan(uint64_t lba,uint64_t mediaSectors,uint64_t rootBegin,
                           uint64_t rootEnd,uint64_t logBegin,uint32_t logCount)
@@ -407,6 +414,18 @@ static bool setupDataSpan(uint64_t lba,uint64_t mediaSectors,uint64_t rootBegin,
     return mediaSectors==120831998 && rootBegin==4235008 && rootEnd==38348544 &&
            logBegin==38348800 && logCount==1027 && lba>=38357248 &&
            !(lba%256) && lba<=endOfData-span;
+}
+static bool setupStoreSpan(uint64_t storeLba,uint64_t journalLba,uint64_t mediaSectors,
+                           uint64_t rootBegin,uint64_t rootEnd,uint64_t logBegin,uint32_t logCount)
+{
+    constexpr uint64_t endOfData=120829952;
+    constexpr uint64_t jSpan=uint64_t(journalBlocks)*kSectorsPerBlock;
+    constexpr uint64_t sSpan=uint64_t(storeBlocks)*kSectorsPerBlock;
+    if (!setupDataSpan(journalLba,mediaSectors,rootBegin,rootEnd,logBegin,logCount))
+        return false;
+    if (storeLba<38357248 || (storeLba%sectorsPerCluster) || storeLba>endOfData-sSpan)
+        return false;
+    return storeLba+sSpan<=journalLba || journalLba+jSpan<=storeLba;
 }
 }
 
@@ -451,6 +470,8 @@ bool yogaJournalOpen(bool &enabled)
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count)
 {
     // Stop an overdue replay at the next request boundary, never interrupt an in-flight DMA.
+    // When the 16 GiB in-place store is active, the 4 GiB journal is strictly read-only.
+    if (write && storeSector) return false;
     if (!write && dataGate.poll(dell_bench_origin(),xhci_now_us())==YogaDataGate::TIMED_OUT) return false;
     if (!journalSector || !block || !count || !data || block >= journalBlocks - 1 ||
         count > journalBlocks - 1 - block || count > YOGA_USB_READ_BYTES / 4096) return false;
@@ -477,6 +498,91 @@ bool yogaJournalIO(bool write, uint32_t block, uint8_t *data, uint32_t count)
     return ok;
 }
 
+bool yogaStoreOpen(bool &enabled)
+{
+    uint32_t cluster = 0;
+    enabled = false;
+    const bool hasStore = PE_parse_boot_argn("ydc", &cluster, sizeof(cluster));
+    if (!hasStore) return true;
+    uint64_t journalLba = 0;
+    char id[34] = {};
+    const bool hasLba = PE_parse_boot_argn("yoga-data-lba", &journalLba, sizeof(journalLba));
+    const bool hasKey = PE_parse_boot_arg_str("yoga-data-id", id, sizeof(id));
+    constexpr uint64_t sectors = uint64_t(storeBlocks) * kSectorsPerBlock;
+    if (cluster < 133297 || cluster > 422688) return false;
+    const uint64_t lba = exfatHeapSector + uint64_t(cluster) * sectorsPerCluster;
+    if (!storageReady || !logBlocks || !hasLba || !hasKey || !journalLba || id[32] ||
+        !setupStoreSpan(lba, journalLba, storage.sectors, firstSector, endSector, logSector, logBlocks) ||
+        lba > UINT32_MAX - (sectors - 1) || lba >= storage.sectors || sectors > storage.sectors - lba ||
+        (lba < endSector && firstSector < lba + sectors) ||
+        (lba < logSector + logBlocks * kSectorsPerBlock && logSector < lba + sectors)) return false;
+
+    IOLockLock(ioLock);
+    if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+    bool ok = true;
+    for (unsigned i = 0; i < 2 && ok; ++i) {
+        const auto at = static_cast<uint32_t>(lba + i * (sectors - kSectorsPerBlock));
+        if (yoga_usb_msc_read(&storage, at, kSectorsPerBlock)) { ok = false; break; }
+        uint8_t header[28];
+        const volatile uint8_t *dma = storage.buffer;
+        for (unsigned j = 0; j < sizeof(header); ++j) header[j] = dma[j];
+        uint32_t count;
+        memcpy(&count, header + 24, sizeof(count));
+        ok = !memcmp(header, "YOGADST1", 8) && count == storeBlocks;
+        for (unsigned j = 0; j < 32 && ok; ++j) {
+            unsigned nibble = (header[8 + j / 2] >> ((1 - j % 2) * 4)) & 15;
+            ok = id[j] == "0123456789abcdef"[nibble];
+        }
+    }
+    if (ok) { storeSector = lba; enabled = true; }
+    releaseBus();
+    IOLockUnlock(ioLock);
+    return ok;
+}
+
+bool yogaStoreIO(bool write, uint32_t block, uint8_t *data, uint32_t count)
+{
+    if (!yogaRootsReady() && dataGate.poll(dell_bench_origin(), xhci_now_us()) == YogaDataGate::TIMED_OUT)
+        return false;
+    if (!storeSector || !block || !count || !data || block >= storeBlocks - 1 ||
+        count > storeBlocks - 1 - block || count > YOGA_USB_READ_BYTES / 4096) return false;
+    IOLockLock(ioLock);
+    if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+    const auto lba = static_cast<uint32_t>(storeSector + uint64_t(block) * kSectorsPerBlock);
+    bool ok;
+    if (write) {
+        memcpy(storage.buffer, data, count * 4096);
+        const auto start = xhci_now_us();
+        const int rc = yoga_usb_msc_write(&storage, lba, count * kSectorsPerBlock);
+        ok = !rc;
+        const auto elapsed = xhci_now_us() - start;
+        if (!ok || elapsed > 1000000)
+            printf("Yoga store: block=%u n=%u write=%d us=%llu\n",
+                   block, count, rc, (unsigned long long)elapsed);
+    } else {
+        ok = !yoga_usb_msc_read(&storage, lba, count * kSectorsPerBlock);
+        if (ok) memcpy(data, storage.buffer, count * 4096);
+    }
+    releaseBus();
+    IOLockUnlock(ioLock);
+    return ok;
+}
+
+bool yogaStoreSync()
+{
+    if (!storeSector) return false;
+    IOLockLock(ioLock);
+    if (!claimNormalBus()) { IOLockUnlock(ioLock); return false; }
+    const auto start = xhci_now_us();
+    const int rc = yoga_usb_msc_sync(&storage);
+    const auto elapsed = xhci_now_us() - start;
+    if (rc || elapsed > 1000000)
+        printf("Yoga store: sync=%d us=%llu\n", rc, (unsigned long long)elapsed);
+    releaseBus();
+    IOLockUnlock(ioLock);
+    return !rc;
+}
+
 extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *outBytes)
 {
     if (outBytes) *outBytes = 0;
@@ -492,7 +598,8 @@ extern "C" bool yoga_usb_read_zap(uint8_t *buf, uint32_t maxBytes, uint32_t *out
         lba >= storage.sectors || sectors > storage.sectors - lba ||
         (lba < endSector && firstSector < lba + sectors) ||
         (logBlocks && lba < logSector + logBlocks * kSectorsPerBlock && logSector < lba + sectors) ||
-        (journalSector && lba < journalSector + journalBlocks * kSectorsPerBlock && journalSector < lba + sectors)) {
+        (journalSector && lba < journalSector + journalBlocks * kSectorsPerBlock && journalSector < lba + sectors) ||
+        (storeSector && lba < storeSector + uint64_t(storeBlocks) * kSectorsPerBlock && storeSector < lba + sectors)) {
         return false;
     }
     IOLockLock(ioLock);

@@ -28,6 +28,13 @@ static void gateTests() {
         const auto s=g.finish(1,1,service,lba,id,mode);
         assert(s==(mask==23 ? G::READY_PERSISTENT : mask==9 ? G::READY_VOLATILE : G::FAILED));
     }
+    for (unsigned mask=0;mask<64;mask++) {
+        G g={};
+        const bool service=mask&1,lba=mask&2,id=mask&4;
+        const unsigned mode=mask>>3;
+        const auto s=g.finish(1,1,service,lba,id,mode,true);
+        assert(s==(mask==((4u<<3)|7u) ? G::READY_PERSISTENT : G::FAILED));
+    }
     G g={};
     assert(g.poll(8,600000008)==G::TIMED_OUT);
     assert(g.finish(8,10,true,true,true,2)==G::TIMED_OUT);

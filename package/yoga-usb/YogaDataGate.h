@@ -26,10 +26,11 @@ struct YogaDataGate {
                                         __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return desired;
         return State(seen);
     }
-    State finish(uint64_t origin,uint64_t now,bool started,bool lba,bool id,unsigned observed) {
+    State finish(uint64_t origin,uint64_t now,bool started,bool lba,bool id,unsigned observed,bool store=false) {
         State next=FAILED;
-        if (started && lba==id && observed==(lba ? 2u : 1u))
-            next=lba ? READY_PERSISTENT : READY_VOLATILE;
+        const unsigned expected=store ? ((lba && id) ? 4u : 0xffu) : ((lba==id) ? (lba ? 2u : 1u) : 0xffu);
+        if (started && observed==expected)
+            next=(lba || store) ? READY_PERSISTENT : READY_VOLATILE;
         return poll(origin,now,next);
     }
     void published() { __atomic_store_n(&roots,1u,__ATOMIC_RELEASE); }
