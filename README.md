@@ -12,7 +12,7 @@ Native **macOS 27.3 (`26C5035r`, arm64e, EL1 4 KiB XNU)** bring-up device reposi
 hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd16 仓库。
 
 > **目前仅限外置 USB-C 实验，EC 主动风扇控温已在实机跑通。** 机主在 `8dc27b3`（快照 2031）实测 291.4 秒：7 通道 `STMP(0x01..0x07)` 278/278 次写入零错误，`RFAN(0)` 由停止态 `0xFFFFFF` 转为有效运行态 `000001`，峰值温度压制在 **65.8°C** 并主动回落至 **54.7°C**；外置虚拟盘的 `DiskArbitration` 修复弹窗已消除。
-> `19f7ade`（快照 3138）实机确认 **16 GiB 原地页映射存储（`YogaDataStore`）** 在 `50.25s` 内无损迁移 `119,031` 条记录（`754,050` 页），不限时图形会话连续稳定运行 **36 分 41 秒**（渲染 `18,450` 帧 XR10，零崩溃，`2,188/2,188` 次 7 通道 `STMP` 主动控温稳态 **54.7°C**，APFS `Data` 卷干净落盘至 `xid=1751`、剩余空间 `81.9%`），并精准定位点击辅助功能「继续」后卡住的根因：固定版 GPU addon 未携带 `native_deny_exec` 替身进程 `/private/var/ngpu/bin/unixnu-absentd`，导致 `mobileactivationd` 回退为裸 `EPERM`、使 `mdmclient` 在 `IsDeviceRegisteredWithDEPProgram` 无限等待队列回复。当前提交在不改动固定版 addon/TrustCache/TOML 的前提下，由内核启动期自动部署 `unixnu-absentd`（含内置工程 TrustCache v2 模块）及用户模板 `.skipbuddy`（避免建号登录后被 `MiniBuddy` 阻塞桌面）。详见[版本与实测记录](#机主复测与限时硬件检查)。
+> `ba3a440`（快照 3361）实机确认 `YogaDataStore` 亚秒级恢复（`637 ms` 打开 `758,137` 页），内核内置 `unixnu-absentd`（PID 335）与 `.skipbuddy` 彻底解除 `AccessibilitySetup` / `CloudConfiguration`（DEP）阻塞，顺利点击通过离线联网确认与「数据与隐私」（`xid=1943`、`759,529` 页、稳态 **54.6°C**）；并精准定位进入「创建电脑账户」前失败重启的根因：上游种子镜像的 APFS `Data` 卷超级块 `apfs_role=0x0000`（未标记 `APFS_VOL_ROLE_DATA=0x0040`），导致 `Setup Assistant` 调用 `+[ADMSystem currentSystem]` 校验角色返回 `nil` 触发 `SIGTRAP`（退出码 `5`），随后 `loginwindow` 在 60 秒后执行重启。当前提交在 `YogaDataStore::open()` 挂载前原地幂等修正活动检查点 `Data` 卷 `apfs_role=0x0040` 并重算 Fletcher-64 校验和。详见[版本与实测记录](#机主复测与限时硬件检查)。
 > 旧版 `v0.1.0-stage1` 仍使用 Yoga 控制器地址。请勿用旧版工件判断本次修改是否生效。
 
 ## Hardware target
@@ -64,7 +64,7 @@ Board facts 的出处：主线 Linux
 | --- | --- | --- |
 | 外置 USB 引导试验 | 已在特定机器验证 | 机主本地分支使用左侧中间 USB-C 直连 JMicron 硬盘盒。上游预发布包使用不同控制器配置 |
 | 外置 Data 跨启动回放 | `3779155` 在 123.19 秒内回放 92,487 条日志，累计提交 119,031 条记录写满 4 GiB 日志 | 新增 16 GiB 原地页映射存储 `YogaDataStore`（`ydc`），首次引导自动无损迁移旧日志，后续覆盖写零空间膨胀且亚秒级恢复 |
-| 进入 macOS 图形设置 | `19f7ade` 连续稳定运行 36 分 41 秒（渲染 18,450 帧，稳态 54.7°C）推进至设置助理最后一步 | 已补齐内核内置 `unixnu-absentd` 替身服务与 `.skipbuddy` 用户模板，消除 `mdmclient` DEP 查询无限等待 |
+| 进入 macOS 图形设置 | `ba3a440` 已在 `637 ms` 恢复存储并顺利通过辅助功能、离线联网与数据与隐私页面 | 已在 `YogaDataStore` 打开期原地幂等补齐 APFS `Data` 卷 `APFS_VOL_ROLE_DATA (0x0040)` 角色，修复创建账户前 `+[ADMSystem currentSystem]` 失败重启 |
 | 风扇与散热 | `8dc27b3` 七通道 `STMP(0x01..0x07)` 实机激活风扇（278/278 次成功） | 291.4 秒全程峰值仅 **65.8°C**，后段主动降温至 **54.7°C** |
 | 安装至内置 NVMe 或日常使用 | 暂停 | 当前测试仅限外置盘，未验证完整输入和电源管理 |
 

@@ -29,6 +29,7 @@ procedure = [
     "Let .github/workflows/stage1-kernel.yml build the full Stage 1 USB root ESP on every push to main."
 ]
 findings = [
+    "Provision built-in unixnu-absentd (CDHash 9405397f678603e4794f2483879be88df7cb6f5c, engineering TrustCache v2) and .skipbuddy in yoga-macos-startup.patch while preserving pinned board.toml and Stage 1 defconfig.",
     "Release flow: stage1-kernel.yml also runs on v* tags (contents: write) and publishes a pre-release with the ESP zip, SHA256SUMS, prelinked kernel, prelink report and a logs tarball, so contributors can download without a GitHub login.",
     "CI: the NativeMetal GPU addon stage now runs with continue-on-error, so a failure of that optional stage no longer blocks the ESP; the run summary records its outcome (stage1-kernel.yml, run 49690796962).",
     "CI cache fix: the XNU-object cache saved by a successful run was incomplete (missing build/xnu/ios-obj/.../iokit/DEVELOPMENT) while its .cache/xnu-work marker told the builder to skip the bootstrap pass, failing the ArmDTPlatform component build; bumped the cache key to latitude-xnu-v2 to force one clean rebuild (run 49676135555 diagnosis).",
@@ -179,7 +180,7 @@ evidence = [
 id = "storage"
 status = "planned"
 components = ["ShengUfs", "RamBlock", "VerifiedRoot", "VirtioMmioBlock"]
-paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch"]
+paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "tests/test-generated-storage.py", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch"]
 inputs = [
     "Internal NVMe SSD on pcie6a (a 512 GB Kioxia unit observed in the field notes); external USB disk for the Stage 1 root."
 ]
@@ -190,6 +191,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "Snapshot 3361 on ba3a440 resumed 758137 pages in 637 ms at 54.6 C steady-state, executed built-in unixnu-absentd (pid 335, TrustCache status 0) to clear AccessibilitySetup, offline HowDoYouConnect, CloudConfiguration/DEP and Data & Privacy (cleanly committing xid=1943, 759529 pages), and captured Setup Assistant-2026-12-29-171755.ips + unified logarchive proving SIGTRAP (brk #1 at Setup Assistant + 0x13e3d0, loginwindow 60 s restart) when ADMSystem.current()!.hasInstallUser() force-unwraps nil because +[ADMSystem _dataVolumeForSystemMountedAtPath:error:] checks APFSVolumeRole(/dev/disk5s1) == 0x0040 (APFS_VOL_ROLE_DATA) while make-macos-data-seed.py left apfs_superblock_t.apfs_role == 0x0000; idempotently upgrade active-checkpoint Data APSB apfs_role 0x0000 -> 0x0040 with Fletcher-64 in YogaDataStore::open() before IOKit media publication.",
     "Snapshot 3138 on 19f7ade migrated all 119031 journal records (754050 unique 4 KiB pages) into the 16 GiB in-place YogaDataStore (ydc=262144) in 50254 ms and ran an unlimited 2201 s (36m41s) graphical Setup Assistant session across 18450 XR10 frames with zero crashes, 2188/2188 7-channel STMP fan updates (69.7 C peak -> 54.7 C steady-state), and clean APFS Data xid=1751 (758137 allocated pages, 81.9% free); unified log forensics traced the post-AccessibilitySetup stall in Setup Assistant[473] -> mdmclient[273] (IsDeviceRegisteredWithDEPProgram) to native_deny_exec returning plain EPERM on /usr/libexec/mobileactivationd when /private/var/ngpu/bin/unixnu-absentd is absent from the pinned GPU addon, so provision built-in unixnu-absentd (CDHash 9405397f678603e4794f2483879be88df7cb6f5c, engineering TrustCache v2 module) and /Library/User Template/Non_localized/.skipbuddy onto Data during native_owner_macos_hardware_volume.",
     "Snapshot 2485 on 3779155 replayed 92487 records (770184 blocks) in 123192 ms (waited_ms=123233, rc=0) with zero zone_map exhaustion, and durably committed 26544 additional Setup Assistant records through CommittedRecords 119031 / NextBlock 1048574 (RemainingJournalBytes 4096) before the 4 GiB append-only journal reached capacity at 336.6 s; introduce 16 GiB in-place slot-mapped YogaDataStore (4190208 unique 4 KiB slots + 256 MiB 4-way cache) with atomic one-time lossless migration from the read-only 4 GiB journal.",
     "Snapshot 2253 on fff8a2c replayed 72264 records (611424 blocks) in 98319 ms (rc=0), bypassed NO_OWNERS_ALERT_TITLE in Setup Assistant.app, and durably committed 20223 new records through CommittedRecords 92487 / NextBlock 770185 before exhausting XNU GEN3 zone map in kalloc.type.var4.4096 (1808 MiB, 462979 pages) at 271.05 s; move YogaDataOverlay data pages to 1 MiB IOMallocZeroData slabs (3 GiB cap) and raise YogaDataGate replay limit from 120 s to 600 s.",
@@ -233,6 +235,7 @@ next_action = [
     "Check both anchors and the opening cursor against the last verified Data record. For snapshot 1807, NextBlock was 502142. Check all seven mounts, retained selections and the repair dialog. Preserve a failed journal."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "ba3a4409c26dfbdbe0f69889515b166e3e448c4f", command = "Owner ba3a440 Setup snapshot 3361, unified logarchive + Setup Assistant IPS crash forensics and read-only APFS superblock verification on 2026-12-31", result = "Resumed 758137 pages in 637 ms, passed AccessibilitySetup/HowDoYouConnect/DEP/Data & Privacy with unixnu-absentd pid 335 (xid=1943, 54.6 C), and traced post-Data-&-Privacy SIGTRAP + 60 s loginwindow restart to APFS Data apfs_role=0x0000 failing +[ADMSystem currentSystem] role==0x0040 check." },
     { kind = "device", reference = "README.md", revision = "19f7ade1630b711fd2be63bfeae608f1bbf77c6d", command = "Owner 19f7ade Setup snapshot 3138, 36m41s unified logarchive forensics and read-only APFS store verification on 2026-12-31", result = "Migrated 119031 records into 16 GiB YogaDataStore in 50.25 s, ran 2201 s across 18450 XR10 frames at 54.7 C steady-state with clean APFS Data xid=1751, and pinpointed post-AccessibilitySetup hang to missing /private/var/ngpu/bin/unixnu-absentd stand-in for native_deny_exec (mobileactivationd/cryptexd/wifip2pd)." },
     { kind = "device", reference = "README.md", revision = "3779155c0c4ce592bee525f849041a9e0c3d4d14", command = "Owner 3779155 Setup snapshot 2485 and read-only Read-SetupData.ps1 on 2026-12-31", result = "Replayed 92487 records in 123192 ms (rc=0), ran 344.7 s across 3811 XR10 frames with zero zalloc exhaustion and active fan cooling (70.1 C peak -> 59.8 C), and filled the 4 GiB journal to CommittedRecords 119031 / NextBlock 1048574." },
     { kind = "device", reference = "README.md", revision = "fff8a2c71541c7c5cc17be31c6fa54dcfbd2bd76", command = "Owner fff8a2c Setup snapshot 2253 and read-only Read-SetupData.ps1 on 2026-12-31", result = "Replayed 72264 records in 98319 ms (rc=0), bypassed Setup Assistant NO_OWNERS_ALERT_TITLE, durably committed 20223 new records to CommittedRecords 92487 / NextBlock 770185, and pinpointed 271.05 s panic to kalloc.type.var4.4096 zone map exhaustion in YogaDataOverlay." },
@@ -283,6 +286,7 @@ procedure = [
     "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py and package kernel.macho.gpuaddon with the corresponding owner trust cache."
 ]
 findings = [
+    "Snapshots 3138 (19f7ade, 18450 XR10 frames over 2201 s) and 3361 (ba3a440, clean userspace reboot via YogaPlatform PE_halt_restart) confirmed uninterrupted Adreno X1-85 NativeMetal rendering alongside YogaDataStore and PSCI halt/restart.",
     "Snapshot 1807 on f0a798f brought up Adreno X1-85 at 63.16 s and AGXAccelerator at 67.35 s after Data replay, rendering 2556 XR10 Language Chooser frames with 0 WindowServer exits, 18 keyboard events and 954 touchpad reports.",
     "Snapshot 1597 on 099c7a2 showed that 54.96 s persistent Data replay delayed YogaAdrenoPlatform, IOSurfaceRoot and NativeLegacyDisplay registration to 62.45 s past the one-shot report==2 (11.36 s) trigger, leaving AGXAccelerator unpublished while WindowServer aborted every 30.4 s. Retry yoga_gpu_cx_probe() on each sampler tick from report>=2 until platform, IOSurfaceRoot and IOMobileFramebuffer are registered.",
     "691d9f9. 524 shared map references, 11718 GPU pending probes and 14601595 us attributed to closed intervals after pending. The 89047 to 97095 ms interval had 425 pad reports, 44 passes and 41 changes.",
@@ -369,6 +373,7 @@ procedure = [
     "During a supervised d305380 Setup boot record the response of built-in controls, any retained selection, last page and LED behavior."
 ]
 findings = [
+    "Removed artificial 180 s / 900 s DellBench desktop runtime cutoffs while keeping 80 C / 85 C TSENS thermal protection; Snapshots 3138 (19f7ade, 36m41s) and 3361 (ba3a440) verified continuous QTEC0001 keyboard and DELL04F3 touchpad interaction through Setup Assistant.",
     "691d9f9. 7 active keyboard and 609 pad reports were accepted after first copy without drops or refusals. 33 of 35 grouped activity-to-paint intervals took at least 66 ms. Perceived latency remains unmeasured.",
     "d305380. Accepted activity selects a faster cadence target for 400 ms. Tests cover interactive and idle intervals. No change to HID decoding.",
     "On 8e97d4c, 7 keyboard and 913 pad reports were observed after first copy. The input path stayed unchanged for 691d9f9.",
@@ -482,7 +487,7 @@ evidence = []
 id = "power"
 status = "planned"
 components = []
-paths = ["package/yoga-usb/YogaTelemetry.h", "package/yoga-usb/YogaUsbTransport.cpp", "package/yoga-usb/DellSensors.h", "package/yoga-usb/DellBench.cpp", "tests/dell-*", "package/*Power*"]
+paths = ["package/yoga-usb/YogaTelemetry.h", "package/yoga-usb/YogaUsbTransport.cpp", "package/yoga-usb/DellSensors.h", "package/yoga-usb/DellBench.cpp", "tests/dell-*", "tests/ec-worker.cpp", "package/*Power*"]
 inputs = [
     "Battery and charging managed through pmic-glink and the ADSP; USB-C PD observed at 29-32 W on both ports in the field notes."
 ]
@@ -645,6 +650,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "scripts/build-yoga-usb-storage.py wires YogaDataStore (16 GiB in-place page store + active-checkpoint APFS Data role 0x0040 normalizer) into NativeRamBlock while preserving the 12-file Stage 1 ESP manifest.",
     "8dc27b3. The archived MM1 build for 26C5035r passed SHA256SUMS and all 12 payload size and SHA-256 checks. The local ESP ZIP SHA-256 is 8c309d366e3a34413097d13e67065debabed859c35d72a40ab90540abe7500cc.",
     "691d9f9. The Windows receipt selected persistent 691d9f9 on the original direct bridge. Both snapshots and the Windows Data inspection agreed on the journal cursor.",
     "d305380. Local MM1 26C5035r build. The boot loader parser verified four menus and rejected four malformed cases. Windows exercised staging, switching and rollback in temporary storage. No release deletion.",

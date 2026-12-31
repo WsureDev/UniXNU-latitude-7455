@@ -423,6 +423,278 @@ static void dataStoreTests() {
     memset(storeMedia, 0, sizeof storeMedia);
     puts("PASS 16 GiB YogaDataStore migration, power-loss retry, O(1) resume, in-place overwrite, 4-way cache eviction and corruption guards");
 }
+
+struct ApfsSeed {
+    uint64_t bytes = 128ULL * 4096ULL;
+    uint8_t pages[32][4096];
+    const uint8_t *find(uint64_t i) const {
+        return i < 32 ? pages[i] : nullptr;
+    }
+};
+
+static void sealApfsObj(uint8_t *blk, uint64_t oid, uint64_t xid, uint32_t type) {
+    YogaDataStore::putLe64(blk + 8, oid);
+    YogaDataStore::putLe64(blk + 16, xid);
+    YogaDataStore::putLe32(blk + 24, type);
+    YogaDataStore::putLe32(blk + 28, 0);
+    YogaDataStore::putLe64(blk, YogaDataStore::apfsFletcher64(blk));
+    assert(YogaDataStore::apfsValidObject(blk));
+}
+
+static void buildSyntheticApfsSeed(ApfsSeed &seed, const char *volName, uint16_t initialRole) {
+    seed.bytes = 128ULL * 4096ULL;
+    memset(seed.pages, 0, sizeof(seed.pages));
+    // Layout:
+    //   0: block-0 NXSB (xid=10 -> APSB at block 11, role=0x0000)
+    //   2..7: xp_desc ring (6 blocks, base=2):
+    //     2: checkpoint_map (xid=12 -> ephemeral block 8)
+    //     3: NXSB (xid=12 -> omap 12 -> internal 13 -> leaf 14 -> APSB 15)
+    //     4: checkpoint_map with TORN/stale xid=9 (must invalidate xid=13!)
+    //     5: NXSB (xid=13 -> APSB 19, MUST NOT be selected because block 4 is stale!)
+    //   8: ephemeral spaceman stub (xid=12)
+    //   9: omap_phys (xid=10 -> leaf 10)
+    //  10: omap leaf (xid=10: fs_oid=1026 -> paddr=11)
+    //  11: old APSB (xid=10, volName, initialRole)
+    //  12: omap_phys (xid=12 -> root internal 13)
+    //  13: omap root internal B-tree node (xid=12 -> child leaf 14)
+    //  14: omap leaf B-tree node (xid=12: fs_oid=1026 -> paddr=15)
+    //  15: active APSB (xid=12, volName, initialRole)
+    //  19: torn-checkpoint APSB (xid=13, volName, initialRole)
+
+    auto makeApsb = [&](uint32_t pblk, uint64_t xid) {
+        uint8_t *b = seed.pages[pblk];
+        memcpy(b + 32, "APSB", 4);
+        strcpy(reinterpret_cast<char *>(b + 704), volName);
+        YogaDataStore::putLe16(b + 964, initialRole);
+        sealApfsObj(b, 1026, xid, 0x0000000du);
+    };
+    makeApsb(11, 10);
+    makeApsb(15, 12);
+    makeApsb(19, 13);
+
+    // Block 10: single-level fixed-KV root+leaf omap node for xid=10 (1026 -> 11)
+    {
+        uint8_t *b = seed.pages[10];
+        YogaDataStore::putLe16(b + 32, 0x0007u); // BTNODE_ROOT | BTNODE_LEAF | BTNODE_FIXED_KV_SIZE
+        YogaDataStore::putLe16(b + 34, 0);
+        YogaDataStore::putLe32(b + 36, 1);
+        YogaDataStore::putLe16(b + 40, 0);
+        YogaDataStore::putLe16(b + 42, 64);
+        // TOC entry 0 at 56: kOff=0, vOff=16 (valEnd = 4056 -> vPos = 4040)
+        YogaDataStore::putLe16(b + 56, 0);
+        YogaDataStore::putLe16(b + 58, 16);
+        // Key at 56 + 64 = 120: oid=1026, xid=10
+        YogaDataStore::putLe64(b + 120, 1026);
+        YogaDataStore::putLe64(b + 128, 10);
+        // Val at 4040: flags=0, size=4096, paddr=11
+        YogaDataStore::putLe32(b + 4040, 0);
+        YogaDataStore::putLe32(b + 4044, 4096);
+        YogaDataStore::putLe64(b + 4048, 11);
+        sealApfsObj(b, 10, 10, 0x80000002u);
+    }
+    // Block 9: omap_phys for xid=10 -> tree 10
+    {
+        uint8_t *b = seed.pages[9];
+        YogaDataStore::putLe64(b + 48, 10);
+        sealApfsObj(b, 9, 10, 0x8000000bu);
+    }
+
+    // Block 14: non-root fixed-KV leaf omap node for xid=12 (1026 -> 15)
+    {
+        uint8_t *b = seed.pages[14];
+        YogaDataStore::putLe16(b + 32, 0x0006u); // BTNODE_LEAF | BTNODE_FIXED_KV_SIZE
+        YogaDataStore::putLe16(b + 34, 0);
+        YogaDataStore::putLe32(b + 36, 2);
+        YogaDataStore::putLe16(b + 40, 0);
+        YogaDataStore::putLe16(b + 42, 64);
+        // Entry 0: oid=500, xid=12 -> paddr=99
+        YogaDataStore::putLe16(b + 56, 0);
+        YogaDataStore::putLe16(b + 58, 16);
+        YogaDataStore::putLe64(b + 120, 500);
+        YogaDataStore::putLe64(b + 128, 12);
+        YogaDataStore::putLe32(b + 4080, 0);
+        YogaDataStore::putLe32(b + 4084, 4096);
+        YogaDataStore::putLe64(b + 4088, 99);
+        // Entry 1: oid=1026, xid=12 -> paddr=15
+        YogaDataStore::putLe16(b + 60, 16);
+        YogaDataStore::putLe16(b + 62, 32);
+        YogaDataStore::putLe64(b + 136, 1026);
+        YogaDataStore::putLe64(b + 144, 12);
+        YogaDataStore::putLe32(b + 4064, 0);
+        YogaDataStore::putLe32(b + 4068, 4096);
+        YogaDataStore::putLe64(b + 4072, 15);
+        sealApfsObj(b, 14, 12, 0x80000003u);
+    }
+    // Block 13: 2-level root internal B-tree node (BTNODE_ROOT | BTNODE_FIXED_KV_SIZE) -> child 14
+    {
+        uint8_t *b = seed.pages[13];
+        YogaDataStore::putLe16(b + 32, 0x0005u); // BTNODE_ROOT | BTNODE_FIXED_KV_SIZE
+        YogaDataStore::putLe16(b + 34, 1);
+        YogaDataStore::putLe32(b + 36, 1);
+        YogaDataStore::putLe16(b + 40, 0);
+        YogaDataStore::putLe16(b + 42, 64);
+        // Entry 0: min key (500, 12) -> child paddr 14 at valEnd(4056) - 8 = 4048
+        YogaDataStore::putLe16(b + 56, 0);
+        YogaDataStore::putLe16(b + 58, 8);
+        YogaDataStore::putLe64(b + 120, 500);
+        YogaDataStore::putLe64(b + 128, 12);
+        YogaDataStore::putLe64(b + 4048, 14);
+        sealApfsObj(b, 13, 12, 0x80000002u);
+    }
+    // Block 12: omap_phys for xid=12 -> tree 13
+    {
+        uint8_t *b = seed.pages[12];
+        YogaDataStore::putLe64(b + 48, 13);
+        sealApfsObj(b, 12, 12, 0x8000000bu);
+    }
+    // Block 8: ephemeral object for xid=12
+    sealApfsObj(seed.pages[8], 0x400, 12, 0x40000005u);
+    // Block 2: checkpoint_map_phys_t for xid=12 -> ephemeral block 8
+    {
+        uint8_t *b = seed.pages[2];
+        YogaDataStore::putLe32(b + 32, 1); // LAST
+        YogaDataStore::putLe32(b + 36, 1); // cpm_count = 1
+        YogaDataStore::putLe64(b + 40 + 32, 8); // cpm_paddr = 8
+        sealApfsObj(b, 2, 12, 0x4000000cu);
+    }
+    // Block 4: stale checkpoint_map_phys_t (xid=9 != 13) preceding torn NXSB at block 5
+    {
+        uint8_t *b = seed.pages[4];
+        YogaDataStore::putLe32(b + 32, 1);
+        YogaDataStore::putLe32(b + 36, 0);
+        sealApfsObj(b, 4, 9, 0x4000000cu);
+    }
+
+    auto makeNxsb = [&](uint32_t pblk, uint64_t xid, uint64_t omapOid, uint32_t descIdx, uint32_t descLen) {
+        uint8_t *b = seed.pages[pblk];
+        memcpy(b + 32, "NXSB", 4);
+        YogaDataStore::putLe32(b + 36, 4096);
+        YogaDataStore::putLe64(b + 40, 128);
+        YogaDataStore::putLe32(b + 104, 6); // xp_desc_blocks = 6
+        YogaDataStore::putLe64(b + 112, 2); // xp_desc_base = 2
+        YogaDataStore::putLe32(b + 136, descIdx);
+        YogaDataStore::putLe32(b + 140, descLen);
+        YogaDataStore::putLe64(b + 160, omapOid);
+        YogaDataStore::putLe32(b + 180, 100); // nx_max_file_systems (176 is nx_test_type=0!)
+        YogaDataStore::putLe64(b + 184, 1026);
+        sealApfsObj(b, 1, xid, 0x40000001u);
+    };
+    makeNxsb(0, 10, 9, 0, 1);
+    makeNxsb(3, 12, 12, 0, 2); // ring index 0..1 -> blocks 2 (map) and 3 (NXSB)
+    makeNxsb(5, 13, 12, 2, 2); // ring index 2..3 -> blocks 4 (stale map!) and 5 (torn NXSB)
+}
+
+static void apfsDataRoleTests() {
+    uint8_t id[32] = {};
+    id[0] = 0x77; id[31] = 0x88;
+    auto configure = [](YogaDataStore &st) {
+        st.totalBlocks = 1029;
+        st.dirStart = 2;
+        st.dirBlocks = 1;
+        st.dataStart = 3;
+        st.maxSlots = 1024;
+        st.cacheSets = 2;
+    };
+
+    // 1. 16 GiB YogaDataStore: upgrades active checkpoint (xid=12, block 15) from 0x0000 -> 0x0040,
+    //    skips torn checkpoint (xid=13, block 19) and older block-0 checkpoint (xid=10, block 11),
+    //    and performs ZERO writes on subsequent boot (idempotent).
+    {
+        ApfsSeed seed;
+        buildSyntheticApfsSeed(seed, "Data", 0x0000u);
+        memset(disk, 0, sizeof disk);
+        memset(storeMedia, 0, sizeof storeMedia);
+        persist = true;
+        storeActive = true;
+        storeOpenOk = true;
+        denyJournalReads = false;
+        fail = -1;
+        failRead = 0;
+        failStoreWriteBlock = failStoreReadBlock = -1;
+        failStoreSyncAt = storeSyncCalls = storeWriteCalls = storeReadCalls = 0;
+        budget = 100000;
+
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        configure(st);
+        assert(st.open(seed, cow, j, id));
+        assert(st.migratedThisBoot && st.allocatedSlots == 1 && statusMode == 4);
+
+        uint8_t check[4096] = {};
+        YogaDataJournal::Span span{check};
+        bool oom = false;
+        assert(st.transfer(seed, cow, j, id, &span, false, 15ULL * 4096, 4096, oom) == 4096);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0040u);
+        assert(YogaDataStore::apfsValidObject(check));
+        // Older xid=10 APSB (block 11) and torn xid=13 APSB (block 19) untouched:
+        assert(st.transfer(seed, cow, j, id, &span, false, 11ULL * 4096, 4096, oom) == 4096);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0000u);
+        assert(st.transfer(seed, cow, j, id, &span, false, 19ULL * 4096, 4096, oom) == 4096);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0000u);
+        st.clear(); j.clear(); cow.clear();
+        assert(!allocated);
+
+        // Second boot: resumed, apfs_role already 0x0040 -> zero store writes!
+        storeWriteCalls = 0;
+        assert(st.open(seed, cow, j, id));
+        assert(!st.migratedThisBoot && st.allocatedSlots == 1 && storeWriteCalls == 0);
+        memset(check, 0, sizeof check);
+        assert(st.transfer(seed, cow, j, id, &span, false, 15ULL * 4096, 4096, oom) == 4096);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0040u && YogaDataStore::apfsValidObject(check));
+        st.clear(); j.clear(); cow.clear();
+        assert(!allocated);
+
+        // Read fault during APFS inspection on resumed store must fail closed without leaks:
+        failStoreReadBlock = 3; // dataStart(3) + slot(1) - 1 = block 3 (mapped APSB slot!)
+        assert(!st.open(seed, cow, j, id) && statusMode == 3 && st.failed);
+        st.clear(); j.clear(); cow.clear();
+        failStoreReadBlock = -1;
+        assert(!allocated);
+    }
+
+    // 2. Non-"Data" volume (e.g. "AppCryptex") with role 0x0000 must NOT be modified:
+    {
+        ApfsSeed seed;
+        buildSyntheticApfsSeed(seed, "AppCryptex", 0x0000u);
+        memset(disk, 0, sizeof disk);
+        memset(storeMedia, 0, sizeof storeMedia);
+        storeActive = true;
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        configure(st);
+        assert(st.open(seed, cow, j, id));
+        assert(st.allocatedSlots == 0);
+        st.clear(); j.clear(); cow.clear();
+        assert(!allocated);
+    }
+
+    // 3. Fallback YogaDataJournal (!storeEnabled) path also upgrades Data role to 0x0040:
+    {
+        ApfsSeed seed;
+        buildSyntheticApfsSeed(seed, "Data", 0x0000u);
+        memset(disk, 0, sizeof disk);
+        storeActive = false;
+        persist = true;
+        YogaDataOverlay cow;
+        YogaDataJournal j;
+        YogaDataStore st;
+        assert(st.open(seed, cow, j, id));
+        uint8_t check[4096] = {};
+        YogaDataJournal::Span span{check};
+        bool oom = false;
+        assert(st.transfer(seed, cow, j, id, &span, false, 15ULL * 4096, 4096, oom) == 4096);
+        assert(YogaDataStore::getLe16(check + 964) == 0x0040u && YogaDataStore::apfsValidObject(check));
+        st.clear(); j.clear(); cow.clear();
+        assert(!allocated);
+    }
+
+    storeActive = false;
+    memset(disk, 0, sizeof disk);
+    memset(storeMedia, 0, sizeof storeMedia);
+    puts("PASS APFS Data volume role 0x0000 -> 0x0040 checkpoint validation, Fletcher-64, idempotence and fault guards");
+}
 static void gpuBringupTests() {
     auto allocAligned = [](size_t n) -> uint8_t * {
         void *p = nullptr;
@@ -888,7 +1160,7 @@ int main() {
     assert(!YogaAdreno::registerAddress(0x03d00000, 1, addr));
     assert(!YogaAdreno::registerAddress(0, 0, addr));
     assert(!strcmp(YogaAdreno::probe([](const char *, uint32_t &) { return false; }), "chip-id"));
-    cacheTests(); prefetchTests(); journalTests(); setupRecoveryTests(); dataStoreTests(); gpuBringupTests();
+    cacheTests(); prefetchTests(); journalTests(); setupRecoveryTests(); dataStoreTests(); apfsDataRoleTests(); gpuBringupTests();
     puts("Journal recovery, cache, GPU bringup and governor PASS");
     Seed seed;
     memset(seed.first, 42, 4096);

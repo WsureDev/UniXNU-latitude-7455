@@ -120,6 +120,60 @@ struct YogaDataStore {
         return acc == 0;
     }
 
+    static uint16_t getLe16(const uint8_t *p) {
+        return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+    }
+    static uint32_t getLe32(const uint8_t *p) {
+        return static_cast<uint32_t>(p[0]) |
+               (static_cast<uint32_t>(p[1]) << 8) |
+               (static_cast<uint32_t>(p[2]) << 16) |
+               (static_cast<uint32_t>(p[3]) << 24);
+    }
+    static uint64_t getLe64(const uint8_t *p) {
+        return static_cast<uint64_t>(getLe32(p)) |
+               (static_cast<uint64_t>(getLe32(p + 4)) << 32);
+    }
+    static void putLe16(uint8_t *p, uint16_t v) {
+        p[0] = static_cast<uint8_t>(v);
+        p[1] = static_cast<uint8_t>(v >> 8);
+    }
+    static void putLe32(uint8_t *p, uint32_t v) {
+        for (unsigned i = 0; i < 4; ++i)
+            p[i] = static_cast<uint8_t>(v >> (i * 8));
+    }
+    static void putLe64(uint8_t *p, uint64_t v) {
+        for (unsigned i = 0; i < 8; ++i)
+            p[i] = static_cast<uint8_t>(v >> (i * 8));
+    }
+    static uint64_t apfsFletcher64(const uint8_t *block) {
+        uint64_t sum1 = 0, sum2 = 0;
+        for (unsigned off = 8; off < kPageBytes; off += 4) {
+            sum1 += getLe32(block + off);
+            sum2 += sum1;
+        }
+        constexpr uint64_t kMod = 0xffffffffULL;
+        sum1 %= kMod;
+        sum2 %= kMod;
+        const uint64_t ck1 = kMod - ((sum1 + sum2) % kMod);
+        const uint64_t ck2 = kMod - ((sum1 + ck1) % kMod);
+        return (ck2 << 32) | ck1;
+    }
+    static bool apfsValidObject(const uint8_t *block) {
+        return getLe64(block) == apfsFletcher64(block);
+    }
+
+    struct PageSpan {
+        uint8_t *ptr;
+        uint64_t readBytes(uint64_t at, void *dst, uint64_t n) const {
+            memcpy(dst, ptr + at, static_cast<size_t>(n));
+            return n;
+        }
+        uint64_t writeBytes(uint64_t at, const void *src, uint64_t n) {
+            memcpy(ptr + at, src, static_cast<size_t>(n));
+            return n;
+        }
+    };
+
     bool durable() const { return storeEnabled; }
 
     bool validGeometry() const {
@@ -459,7 +513,15 @@ struct YogaDataStore {
             dellDataStatus(3u, 1u);
             return false;
         }
-        if (!storeEnabled) return legacy.open(disk, cow, seedId);
+        if (!storeEnabled) {
+            if (!legacy.open(disk, cow, seedId)) return false;
+            if (!ensureApfsDataRole(disk, cow, legacy, seedId)) {
+                failed = true;
+                dellDataStatus(3u, legacy.cursor);
+                return false;
+            }
+            return true;
+        }
 
         const uint64_t start = xhci_now_us();
         bool ok = allocMetadata(disk.bytes);
@@ -472,8 +534,12 @@ struct YogaDataStore {
             if (isBlankBlock(scratch)) ok = migrateFromJournal(disk, cow, legacy, seedId, scratch);
             else ok = resumeExisting(seedId, scratch);
         }
-        if (ok) initCache();
-        else cow.clear();
+        if (ok) {
+            initCache();
+            ok = ensureApfsDataRole(disk, cow, legacy, seedId);
+        } else {
+            cow.clear();
+        }
 
         const unsigned long long elapsedMs = static_cast<unsigned long long>((xhci_now_us() - start) / 1000);
         const uint32_t repRecords = migratedThisBoot ? importedRecords : allocatedSlots;
@@ -637,6 +703,243 @@ struct YogaDataStore {
         }
         failed = false;
         return len;
+    }
+
+    // Upstream make-macos-data-seed.py formats the APFS Data seed without APFS_VOL_ROLE_DATA
+    // (0x0040), leaving apfs_superblock_t.apfs_role == 0x0000 and causing Setup Assistant's
+    // +[ADMSystem currentSystem] check to return nil before account creation. Idempotently
+    // upgrade the active checkpoint's Data APSB role to 0x0040 before IOKit publishes media.
+    template<class Seed>
+    bool ensureApfsDataRole(Seed &disk, YogaDataOverlay &cow, YogaDataJournal &legacy,
+                            const uint8_t seedId[32]) {
+        const uint8_t *seed0 = disk.find(0);
+        if (!seed0 || memcmp(seed0 + 32, "NXSB", 4) != 0)
+            return true;
+
+        const uint64_t totalVirtualBlocks = disk.bytes / kPageBytes;
+        if (!totalVirtualBlocks) return true;
+
+        constexpr size_t kWorkBytes = 4u * kPageBytes;
+        uint8_t *work = static_cast<uint8_t *>(allocDataBytes(kWorkBytes));
+        if (!work) return false;
+        struct WorkGuard {
+            uint8_t *ptr;
+            size_t bytes;
+            ~WorkGuard() {
+                if (ptr) YogaDataStore::freeDataBytes(ptr, bytes);
+            }
+        } guard{work, kWorkBytes};
+
+        uint8_t *ephem = work;
+        uint8_t *bestNxsb = work + kPageBytes;
+        uint8_t *cand = work + 2u * kPageBytes;
+        uint8_t *node = work + 3u * kPageBytes;
+
+        bool ioFault = false;
+        auto readPage = [&](uint64_t pblk, uint8_t *dst) -> bool {
+            if (pblk >= totalVirtualBlocks) return false;
+            PageSpan span{dst};
+            bool oom = false;
+            const uint64_t got = transfer(disk, cow, legacy, seedId, &span, false,
+                                          pblk * kPageBytes, kPageBytes, oom);
+            if (got != kPageBytes || failed || oom) {
+                ioFault = true;
+                return false;
+            }
+            return true;
+        };
+        auto writePage = [&](uint64_t pblk, uint8_t *src) -> bool {
+            if (pblk >= totalVirtualBlocks) return false;
+            PageSpan span{src};
+            bool oom = false;
+            const uint64_t got = transfer(disk, cow, legacy, seedId, &span, true,
+                                          pblk * kPageBytes, kPageBytes, oom);
+            if (got != kPageBytes || failed || oom) {
+                ioFault = true;
+                return false;
+            }
+            return true;
+        };
+
+        if (!readPage(0, bestNxsb)) return !ioFault;
+        if (memcmp(bestNxsb + 32, "NXSB", 4) != 0 || getLe32(bestNxsb + 36) != kPageBytes ||
+            !apfsValidObject(bestNxsb))
+            return true;
+
+        uint64_t bestXid = getLe64(bestNxsb + 16);
+        const uint32_t rawDescBlocks = getLe32(bestNxsb + 104);
+        const uint64_t descBase = getLe64(bestNxsb + 112);
+        if ((rawDescBlocks & 0x80000000u) == 0) {
+            const uint32_t descBlocks = rawDescBlocks & 0x7fffffffu;
+            if (descBlocks > 0 && descBlocks <= 2048u &&
+                descBase <= totalVirtualBlocks && descBlocks <= totalVirtualBlocks - descBase) {
+                for (uint32_t i = 0; i < descBlocks; ++i) {
+                    if (!readPage(descBase + i, cand)) {
+                        if (ioFault) return false;
+                        continue;
+                    }
+                    if (memcmp(cand + 32, "NXSB", 4) != 0 || getLe32(cand + 36) != kPageBytes ||
+                        !apfsValidObject(cand))
+                        continue;
+                    const uint64_t cxid = getLe64(cand + 16);
+                    if (cxid < bestXid) continue;
+                    const uint32_t cRawBlocks = getLe32(cand + 104);
+                    const uint32_t cBlocks = cRawBlocks & 0x7fffffffu;
+                    const uint64_t cBase = getLe64(cand + 112);
+                    const uint32_t cIdx = getLe32(cand + 136);
+                    const uint32_t cLen = getLe32(cand + 140);
+                    if ((cRawBlocks & 0x80000000u) != 0 || cBlocks != descBlocks ||
+                        cBase != descBase || cLen < 1u || cLen > cBlocks || cIdx >= cBlocks ||
+                        ((cIdx + cLen - 1u) % cBlocks) != i)
+                        continue;
+
+                    bool mapsValid = true;
+                    for (uint32_t k = 0; k + 1u < cLen; ++k) {
+                        const uint64_t mapBlk = cBase + ((cIdx + k) % cBlocks);
+                        if (!readPage(mapBlk, node)) {
+                            if (ioFault) return false;
+                            mapsValid = false;
+                            break;
+                        }
+                        if (!apfsValidObject(node) || getLe64(node + 16) != cxid ||
+                            (getLe32(node + 24) & 0xffffu) != 0x000cu) {
+                            mapsValid = false;
+                            break;
+                        }
+                        const uint32_t cpmCount = getLe32(node + 36);
+                        if (cpmCount > (kPageBytes - 40u) / 40u) {
+                            mapsValid = false;
+                            break;
+                        }
+                        for (uint32_t m = 0; m < cpmCount; ++m) {
+                            const uint64_t epPaddr = getLe64(node + 40u + m * 40u + 32u);
+                            if (!readPage(epPaddr, ephem)) {
+                                if (ioFault) return false;
+                                mapsValid = false;
+                                break;
+                            }
+                            if (!apfsValidObject(ephem) || getLe64(ephem + 16) != cxid) {
+                                mapsValid = false;
+                                break;
+                            }
+                        }
+                        if (!mapsValid) break;
+                    }
+                    if (mapsValid) {
+                        memcpy(bestNxsb, cand, kPageBytes);
+                        bestXid = cxid;
+                    }
+                }
+            }
+        }
+
+        const uint64_t omapOid = getLe64(bestNxsb + 160);
+        if (!omapOid || !readPage(omapOid, node)) return !ioFault;
+        if (!apfsValidObject(node) || (getLe32(node + 24) & 0xffffu) != 0x000bu)
+            return true;
+        const uint64_t omapTreeRoot = getLe64(node + 48);
+        if (!omapTreeRoot) return true;
+
+        auto lookupOmap = [&](uint64_t targetOid, uint64_t maxXid, uint64_t &outPaddr) -> bool {
+            uint64_t cur = omapTreeRoot;
+            for (unsigned depth = 0; depth < 8u; ++depth) {
+                if (!readPage(cur, node)) return false;
+                if (!apfsValidObject(node)) return false;
+                const uint16_t t = static_cast<uint16_t>(getLe32(node + 24) & 0xffffu);
+                if (t != 0x0002u && t != 0x0003u) return false;
+                const uint16_t btnFlags = getLe16(node + 32);
+                const uint32_t btnNkeys = getLe32(node + 36);
+                const uint16_t tocOff = getLe16(node + 40);
+                const uint16_t tocLen = getLe16(node + 42);
+                const uint32_t tocStart = 56u + tocOff;
+                const uint32_t valEnd = kPageBytes - ((btnFlags & 0x0001u) ? 40u : 0u);
+                if (tocStart > valEnd || tocLen > valEnd - tocStart) return false;
+                const uint32_t keyStart = tocStart + tocLen;
+                const bool isLeaf = (btnFlags & 0x0002u) != 0;
+                const bool isFixed = (btnFlags & 0x0004u) != 0;
+                const uint32_t entrySize = isFixed ? 4u : 8u;
+                if (btnNkeys > tocLen / entrySize) return false;
+                const uint32_t valNeed = isLeaf ? 16u : 8u;
+
+                bool haveBest = false;
+                uint64_t bestKeyOid = 0;
+                uint32_t bestValPos = 0;
+                for (uint32_t i = 0; i < btnNkeys; ++i) {
+                    const uint8_t *te = node + tocStart + i * entrySize;
+                    uint16_t kOff = 0, vOff = 0;
+                    if (isFixed) {
+                        kOff = getLe16(te);
+                        vOff = getLe16(te + 2);
+                    } else {
+                        kOff = getLe16(te);
+                        const uint16_t kLen = getLe16(te + 2);
+                        vOff = getLe16(te + 4);
+                        const uint16_t vLen = getLe16(te + 6);
+                        if (kLen < 16u || vLen < valNeed) return false;
+                    }
+                    if (kOff == 0xffffu || vOff == 0xffffu) continue;
+                    const uint32_t kPos = keyStart + kOff;
+                    if (kPos + 16u > valEnd || vOff > valEnd - keyStart) return false;
+                    const uint32_t vPos = valEnd - vOff;
+                    if (vPos < keyStart || vPos + valNeed > valEnd) return false;
+
+                    const uint64_t kOid = getLe64(node + kPos);
+                    const uint64_t kXid = getLe64(node + kPos + 8);
+                    if (kOid < targetOid || (kOid == targetOid && kXid <= maxXid)) {
+                        haveBest = true;
+                        bestKeyOid = kOid;
+                        bestValPos = vPos;
+                    } else {
+                        break;
+                    }
+                }
+                if (!haveBest) return false;
+                if (isLeaf) {
+                    if (bestKeyOid != targetOid) return false;
+                    const uint32_t ovFlags = getLe32(node + bestValPos);
+                    if (ovFlags & 0x00000001u) return false;
+                    outPaddr = getLe64(node + bestValPos + 8);
+                    return outPaddr != 0;
+                }
+                cur = getLe64(node + bestValPos);
+                if (!cur) return false;
+            }
+            return false;
+        };
+
+        uint32_t maxFs = getLe32(bestNxsb + 180);
+        if (!maxFs || maxFs > 100u) maxFs = 100u;
+        if (maxFs > 8u) maxFs = 8u;
+        for (uint32_t idx = 0; idx < maxFs; ++idx) {
+            const uint64_t fsOid = getLe64(bestNxsb + 184u + idx * 8u);
+            if (!fsOid) continue;
+            uint64_t apsbPaddr = 0;
+            if (!lookupOmap(fsOid, bestXid, apsbPaddr)) {
+                if (ioFault) return false;
+                continue;
+            }
+            if (!readPage(apsbPaddr, cand)) {
+                if (ioFault) return false;
+                continue;
+            }
+            if (memcmp(cand + 32, "APSB", 4) != 0 ||
+                (getLe32(cand + 24) & 0xffffu) != 0x000du ||
+                !apfsValidObject(cand))
+                continue;
+            if (memcmp(cand + 704, "Data\0", 5) != 0)
+                continue;
+            const uint16_t role = getLe16(cand + 964);
+            if (role == 0x0000u) {
+                putLe16(cand + 964, 0x0040u);
+                putLe64(cand, apfsFletcher64(cand));
+                if (!writePage(apsbPaddr, cand)) return false;
+                printf("Yoga Data: upgraded APFS Data volume role 0x0000 -> 0x0040 at pblk=%llu xid=%llu\n",
+                       static_cast<unsigned long long>(apsbPaddr),
+                       static_cast<unsigned long long>(bestXid));
+            }
+            break;
+        }
+        return !ioFault;
     }
 
     template<class Seed, class Descriptor>
