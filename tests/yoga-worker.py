@@ -43,3 +43,61 @@ with tempfile.TemporaryDirectory() as temp:
         row = next(x for x in text.splitlines() if f"Yoga writer: tick={tick} ".encode() in x)
         assert f"critical_pid={173 if stage else 0} critical_stage={stage}".encode() in row
     print("PASS: independent writer during stalled report 46, 61 samples, panic retry and CRC recovery")
+
+
+def verify_absentd_standin(repo_root: Path) -> None:
+    import hashlib
+    import re
+    import struct
+    import uuid
+    import zlib
+
+    patch_text = (repo_root / "patches/xnu/yoga-macos-startup.patch").read_text()
+    assert '"/private/var/ngpu/bin/unixnu-absentd"' in patch_text
+    assert '"/Library/User Template/Non_localized/.skipbuddy"' in patch_text
+
+    m_sz = re.search(r"^\+#define YOGA_ABSENTD_RAW_SIZE (\d+)U$", patch_text, re.M)
+    assert m_sz, "Missing YOGA_ABSENTD_RAW_SIZE"
+    expected_sz = int(m_sz.group(1))
+
+    m_zlib = re.search(
+        r"^\+static const uint8_t yoga_absentd_zlib\[\d+\] = \{\n(.*?)^\+\};",
+        patch_text, re.M | re.S,
+    )
+    assert m_zlib, "Missing yoga_absentd_zlib"
+    comp = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", m_zlib.group(1)))
+    raw = zlib.decompress(comp)
+    assert len(raw) == expected_sz == 53680
+    assert hashlib.sha256(raw).hexdigest() == "ebb8f96a0459824ba1c321810765f4e6cc96a61b37f7aa6ca8f84bc3515f055f"
+
+    m_tc = re.search(
+        r"yoga_absentd_tc_module\[48\].*?= \{\n(.*?)^\+\t\t\};",
+        patch_text, re.M | re.S,
+    )
+    assert m_tc, "Missing yoga_absentd_tc_module"
+    tc_bytes = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", m_tc.group(1)))
+    assert len(tc_bytes) == 48
+
+    cdhash_hex = "9405397f678603e4794f2483879be88df7cb6f5c"
+    if Path("/usr/bin/codesign").is_file():
+        with tempfile.TemporaryDirectory() as td:
+            bin_path = Path(td) / "unixnu-absentd"
+            bin_path.write_bytes(raw)
+            bin_path.chmod(0o755)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(bin_path)], check=True)
+            info = subprocess.run(
+                ["/usr/bin/codesign", "--display", "--verbose=4", str(bin_path)],
+                check=True, capture_output=True, text=True,
+            ).stderr
+            assert re.search(r"^Identifier=org\.unixnu\.absentd$", info, re.M), info
+            assert re.search(r"^Format=Mach-O thin \(arm64e\)$", info, re.M), info
+            assert re.search(r"^Page size=4096$", info, re.M), info
+            m_cd = re.search(r"^CDHash=([0-9a-f]{40})$", info, re.M)
+            assert m_cd and m_cd.group(1) == cdhash_hex, info
+
+    ident = uuid.uuid5(uuid.NAMESPACE_URL, "org.unixnu.owner:" + cdhash_hex).bytes
+    expected_tc = struct.pack("<I16sI", 2, ident, 1) + bytes.fromhex(cdhash_hex) + bytes([2, 0, 0, 0])
+    assert tc_bytes == expected_tc, "TrustCache v2 module mismatch"
+
+
+verify_absentd_standin(root)
