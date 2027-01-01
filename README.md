@@ -13,10 +13,18 @@ hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd
 
 ## Desktop reached on the Latitude 7455
 
-The owner reached the macOS 27.3 desktop on `e5ab065` using the external
-USB-C drive. Wi-Fi is unavailable. See [snapshot 5500 and the next driver tests](docs/thena-desktop.md)
-and [the public test log](https://github.com/WsureDev/UniXNU-latitude-7455/discussions/1#discussioncomment-20979343).
-The new GOP copy path, CPU counters and passive PCIe4 handoff report await hardware testing.
+The owner reached the macOS 27.3 desktop on e5ab065 and ran applications on
+9dbfefa. Snapshot 5908 confirms V2 replay, per-cluster AMU telemetry and
+read-only PCIe4 power observations. Wi-Fi remains unavailable. The ELAN pad
+sends precision contacts to the driver, which still publishes a mouse.
+
+[整机功能图谱和采样指南 · 20 个模块，112 项核对](docs/thena-yoga-map.md) ·
+[First desktop and copy benchmarks](docs/thena-desktop.md) ·
+[Public test log](https://github.com/WsureDev/UniXNU-latitude-7455/discussions/1)
+
+For an optional local inventory, run `/bin/sh tools/sample-thena-macos.sh`
+from a checkout on macOS. It needs no administrator rights or network access.
+Do not post full registry dumps or account and wireless identifiers.
 
 ## Earlier bring-up
 
@@ -51,7 +59,7 @@ not been established. Do not use personal credentials.
   from a per-user handle.
 
 **Desktop confirmed on e5ab065.** V2 opened in 300 ms in snapshot 5500.
-Login and file persistence across a reboot remain to be verified.
+Snapshot 5908 resumed the same 829,502 allocations in 425 ms. File contents still need a separate check.
 
 ## ELAN 04f3:32fb pointer and scrolling
 
@@ -84,7 +92,8 @@ rejection leaves the relative mouse path available.
 
 **Precision mode confirmed on e5ab065.** Snapshot 5500 reports 15,983
 precision reports, no relative reports and just two two-tip frames with
-no emitted scroll. Still check tracking at low and high speeds,
+no emitted scroll. Snapshot 5908 adds 27,437 precision reports, 2,234 two-tip
+frames and 238 scroll emissions. Still check tracking at low and high speeds,
 physical click and drag, and both scroll axes. Firmware tap-to-click
 may be unavailable in precision mode. The driver has no tap recognizer.
 

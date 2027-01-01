@@ -29,6 +29,7 @@ procedure = [
     "Let .github/workflows/stage1-kernel.yml build the full Stage 1 USB root ESP on every push to main."
 ]
 findings = [
+    "Windows confirms an X1E-80-100, 12 cores, and AUO0BA4. The owner reached the desktop and ran applications on 9dbfefa.",
     "Publish IORegistry Role=Data and RoleValue=0x0040 on /System/Volumes/Data AppleAPFSVolume in yoga-macos-startup.patch when diskarbitrationd/GUI executes after early boot, avoiding split-container Sandbox root-translation disablement while satisfying ADMSystem and StorageKit.",
     "Provision built-in unixnu-absentd (CDHash 9405397f678603e4794f2483879be88df7cb6f5c, engineering TrustCache v2) and .skipbuddy in yoga-macos-startup.patch while preserving pinned board.toml and Stage 1 defconfig.",
     "Release flow: stage1-kernel.yml also runs on v* tags (contents: write) and publishes a pre-release with the ESP zip, SHA256SUMS, prelinked kernel, prelink report and a logs tarball, so contributors can download without a GitHub login.",
@@ -38,7 +39,7 @@ findings = [
     "The initial Stage 1 port adapted the board identity and SoC string. The storage, display, input and power areas track subsequent Dell-specific changes.",
     "The SM8750 Oryon kernel fragment and the Sm8550Platform kit pin from the Yoga repository are reused because X1E-80-100 is the same die family as X1E-78-100 (12 cores, three clusters, same GIC layout).",
     "The thena DTSI keeps keyboard@5 and touchpad@2c on i2c0 with HID descriptor register 0x20, different from the Yoga Slim 7x addresses; Stage 1 does not describe them yet.",
-    "The touchscreen on this board enumerates at I2C 0x34 with VID:PID 1FD2:B011 instead of the DT-declared 0x09 (LXST2021), per the Ubuntu field notes (LP #2171354); a Stage 1+ bring-up must probe instead of trusting the DT address."
+    "A community Ubuntu sample enumerates the touchscreen at I2C 0x34 with VID:PID 1FD2:B011 instead of the DT-declared 0x09 (LXST2021), per the Ubuntu field notes (LP #2171354); a Stage 1+ bring-up must probe instead of trusting the DT address."
 ]
 completion = [
     "Source pins resolve cleanly, porting-record check passes, and the Stage 1 macOS 27.3 kernel + USB root ESP builds green in CI."
@@ -47,9 +48,11 @@ limits = [
     "Device observations apply to the owner's direct USB-C setup. Inherited Yoga settings still require separate validation."
 ]
 next_action = [
-    "Check the Stage 1 CI result for this revision and compare the built USB host configuration with the owner's direct USB-C setup."
+    "Use the per-module inventory in docs/thena-yoga-map.md and preserve the USB-C baseline."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Windows confirms an X1E-80-100, 12 cores, and AUO0BA4. The owner reached the desktop and ran applications on 9dbfefa." }
+]
 
 [[area]]
 id = "firmware"
@@ -68,6 +71,7 @@ procedure = [
     "Capture the first UEFI handoff log from ESP EFI/UniXNU/yoga-boot.log."
 ]
 findings = [
+    "The owner booted macOS 27.3 via external USB-C. Static Dell TSC1 AML replaces the I2C address at initialization.",
     "Firmware for this board comes from the Windows DriverStore; qcom-firmware-extract v20 needs the search-path guard patch and the missing qcvss8380.mbn list entry (LP #2171350, LP #2171351) per the Ubuntu field notes.",
     "The APSS watchdog, EFI boot log and EL2-to-EL1 handoff helpers are SoC-generic (hamoa) and reused unchanged from the Yoga baseline; the APSS base 0x17410000 is shared by all X1E boards."
 ]
@@ -75,12 +79,14 @@ completion = [
     "DarwinBoot validates kernel/ADT/trustcache and hands off at EL1 with the GOP framebuffer active on a real Latitude 7455."
 ]
 limits = [
-    "Hardware: NOT RUN. The Dell UEFI memory map and CurrentEL behavior at ExitBootServices are unknown."
+    "The desktop boot does not verify every firmware interface or device handoff."
 ]
 next_action = [
-    "Ask a contributor for one UEFI boot to the UniXNU.efi menu plus a photo of the first panic or console line, to learn the entry exception level and memory map."
+    "Check live touchscreen resources and board-specific firmware names before using another SKU reference."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "The owner booted macOS 27.3 via external USB-C. Static Dell TSC1 AML replaces the I2C address at initialization." }
+]
 
 [[area]]
 id = "cpu"
@@ -97,6 +103,7 @@ procedure = [
     "Apply patches/armcpu/hamoa-12-cpu.patch before the kernel build in CI (done by stage1-kernel.yml)."
 ]
 findings = [
+    "SMP up, timer and IPI masks are 0xfff. Final measured active AMU frequencies were 2976, 3418 and 3418 MHz.",
     "Retain weighted per-cluster AMU deltas in Thena amu, including gaps and coverage after console handoff. No frequency policy changes.",
     "The owner log reports PSCI 12/12 by 2.50 s. At 71.27 s the up, timer and IPI masks are all 0xfff with sched=1.",
     "The CPU topology, GICv3 base 0x17000000, redistributors 0x17080000 (stride 0x40000) and the 19.2 MHz timebase are identical to the Yoga Slim 7x because both boards are the same hamoa SoC; the only known difference between X1E-80-100 and X1E-78-100 is the frequency bin."
@@ -105,12 +112,13 @@ completion = [
     "12 CPUs online with IPIs working, confirmed from a real boot log or hw.ncpu output on hardware."
 ]
 limits = [
-    "Only startup, timer and IPI coverage are confirmed. Idle state, timebase translation accuracy and frequency control remain unverified."
+    "Dynamic frequency control and idle residency are unverified."
 ]
 next_action = [
-    "Compare idle and clock counters only after the cooling checks."
+    "Compare weighted AMU samples at idle and under matching workloads before any policy change."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "SMP up, timer and IPI masks are 0xfff. Final measured active AMU frequencies were 2976, 3418 and 3418 MHz." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "Early active CPU frequency samples were available but SCMI level zero alone did not explain desktop stalls." },
     { kind = "device", reference = "README.md", revision = "fb5cb6493d72167eb4b6ed2551ff93dfe3a529a2", command = "Owner cold boot observation and CRC-checked USB-C snapshot 384 on 2026-12-28", result = "12 CPUs running, up=timer=ipi=0xfff and sched=1." }
 ]
@@ -121,7 +129,7 @@ status = "device-verified"
 components = ["GopFramebuffer"]
 paths = ["tests/dell-copy-bench.cpp", "package/yoga-usb/DellFrame.h", "package/yoga-usb/dell-frame.patch", "tests/dell-panel.cpp", "tests/dell-fence.cpp", "tests/dell-display.sh", "patches/xnu/yoga-gui-progress.patch", "patches/xnu/yoga-console-scroll.patch", "package/yoga-usb/YogaDisplay.cpp", "package/yoga-usb/YogaXr10.h", "tests/yoga-xr10.cpp", "scripts/build-yoga-display.py", "dts/latitude_7455.dts", "tools/pack-stage1-esp.py", "tools/uefi-font/**", "patches/unixnu/**", "patches/xnu/yoga-arm-init-markers.patch"]
 inputs = [
-    "14-inch 2560x1600 touch eDP panel behind mdss_dp3; panel ID LGD 0x0754 (not in the panel-edp table), reported as using conservative timings on Linux."
+    "14-inch 2560x1600 touch eDP panel behind mdss_dp3; the owner unit identifies as AUO0BA4. The reported LGD 0x0754 is a different sample."
 ]
 configuration = [
     "Stage 1 uses the stock UEFI GOP framebuffer through GopFramebuffer (no DPU programming), exactly like the Yoga baseline."
@@ -130,6 +138,7 @@ procedure = [
     "Confirm console text renders through the GOP extent at the first boot."
 ]
 findings = [
+    "AUO0BA4 in Windows, 2560x1596 GOP. Snapshot 5908 recorded 9509 ready XR10 and zero display faults. The 350 large copies averaged 28.238 ms.",
     "Pair aligned dirty pixels in the existing tile. Preserve clean neighbours and fall back to word stores on alternating alignment. See docs/thena-desktop.md for the ordinary-RAM comparison.",
     "The submit queue now preserves the requested thermal interval without a second ceiling. The display fixture also checks four admissions per second at 250000 us. This does not change a current band or establish a hardware refresh rate.",
     "691d9f9. First copy at 61106 ms, 53099 ms recorded after that. Of 532 XR10 passes, 403 were partial and 128 unchanged. No optional VSync timer callbacks. A final 1.017 s interval included 41 passes without new active input.",
@@ -156,12 +165,13 @@ completion = [
     "vc-text=1 console visible and legible on the internal panel at the first boot."
 ]
 limits = [
-    "CPU XR10 copies, setup UI and pointer movement were observed. One run without flashing cannot establish a fix. Color fidelity, brightness and sustained use remain unverified."
+    "Workloads differ. No end-to-end speedup, HDR, panel power or 90 Hz claim."
 ]
 next_action = [
-    "Compare the next supervised run with snapshot 1807 for WindowServer exits, frame cadence, stalls and flashes."
+    "Compare identical desktop workloads with 5500. Keep the panel on its native supported timings."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "AUO0BA4 in Windows, 2560x1596 GOP. Snapshot 5908 recorded 9509 ready XR10 and zero display faults. The 350 large copies averaged 28.238 ms." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "7678 XR10 ready, 187 large writes used 14.369 s out of 22.861 s of copy time." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "First copy at 61106 ms, 53099 ms recorded after that. Of 532 XR10 passes, 403 were partial and 128 unchanged. No optional VSync timer callbacks. A final 1.017 s interval included 41 passes without new active input." },
     { kind = "host", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Local MM1 build, NAS and MM1 host tests, Windows simulation and read-only preflight", result = "Pace eligible queue admissions while preserving the first GPU target across callbacks. Revalidate the head. No new panel programming." },
@@ -197,6 +207,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "V2 resumed in 425 ms with 829502 allocations, matching the preboot count. Root reads 26472 with zero errors.",
     "Keep the working V2 mapping, layout and account data in place for desktop comparisons.",
     "The independent V2 Windows allocator passed simulated fragmented placement, insufficient-space, password-mismatch, cleanup and reuse tests. Read-only preflight found the original V1 at LCN 262144 with 797294 slots and the journal with 119031 records. The root read interval policy was moved into DellSafety.h with its existing values.",
     "Snapshot 4296 on c93e778 reached loginwindow after Setup Assistant. Data role repair and late publication both ran. The local administrator record and home exist but ShadowHashData is absent. OpenDirectory reported failed AKS verifier creation (0xe00002c7) then ODRecordChangePassword failed. Desktop authentication and independent V2 Login store remain unverified.",
@@ -239,12 +250,13 @@ completion = [
     "macOS base system boots from the external USB root with APFS volumes mounted read-only as designed."
 ]
 limits = [
-    "Direct enclosure only. 4 GiB append-only journal, 2 GiB RAM overlay budget. Snapshot 1807 confirms replay across boots. Setup page recovery and repair dialog suppression remain unverified. Hub and internal NVMe remain deferred."
+    "Only the direct USB-C enclosure is verified. No internal NVMe installation or writes."
 ]
 next_action = [
-    "Check both anchors and the opening cursor against the last verified Data record. For snapshot 1807, NextBlock was 502142. Check all seven mounts, retained selections and the repair dialog. Preserve a failed journal."
+    "Check an ordinary file across a reboot and preserve the external root controller during USB work."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "V2 resumed in 425 ms with 829502 allocations, matching the preboot count. Root reads 26472 with zero errors." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "Persistent V2 opened in 300 ms at 90 of 1989669 mapped slots. Last visible count 828189. Reboot persistence remains open." },
     { kind = "device", reference = "README.md", revision = "c93e778c95b7402eea60d1eb985c5df72cc457de", command = "Owner USB-C snapshot 4296 and read-only Data / opendirectoryd inspection, 2027-01-01", result = "63.8 minutes, 69.7 C peak, no recorded panic. Reached loginwindow with a missing password record. No successful desktop login observed." },
     { kind = "device", reference = "README.md", revision = "b0b1e8fb8030c7cb7e7ba1c1a33378a77497ec09", command = "Owner b0b1e8f Setup snapshot 3632, read-only launchd.log extraction at xid=1945 and kernel/userspace APFSVolumeRole disassembly on 2027-01-01", result = "Upgraded Data APSB apfs_role 0x0000 -> 0x0040 at pblk=262153 xid=1943, completed early boot at 16.13 s (52.7 C peak, 665/665 STMP updates), and stalled in launchd synchronous cache-tag (pid 98 BootCacheControl tag) because split-container on-disk 0x0040 disabled Sandbox root translation." },
@@ -299,6 +311,7 @@ procedure = [
     "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py and package kernel.macho.gpuaddon with the corresponding owner trust cache."
 ]
 findings = [
+    "GPU self-test returned zero, fence count 8/8, Metal stage 5 registered. A desktop and applications were observed.",
     "Keep GPU power, synchronization and presentation policy unchanged. Correlate Thena render, views and AMU deltas before assigning latency to the GPU.",
     "The shared USB transport changes in f5d4fed affect Data readiness and selection of the V2 overlay. No Adreno binding or GPU clock was changed. Check the first changed frame relative to actual Data readiness on the next boot.",
     "Snapshots 3138 (19f7ade, 18450 XR10 frames over 2201 s) and 3361 (ba3a440, clean userspace reboot via YogaPlatform PE_halt_restart) confirmed uninterrupted Adreno X1-85 NativeMetal rendering alongside YogaDataStore and PSCI halt/restart.",
@@ -323,12 +336,13 @@ completion = [
     "Metal plugin loads with hardware acceleration on hardware."
 ]
 limits = [
-    "GPU self-test and client open succeeded on the owner device. Actual hardware composition and a stable desktop remain unverified. Keep the Dell firmware private."
+    "Application-specific GPU use, OpenCL correctness and compression remain unverified."
 ]
 next_action = [
-    "Compare delayed admissions, GPU wait, paint cadence and actual pointer response. No GPU firmware changes."
+    "Validate a Metal rendering result, then compare repeated identical workloads."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "GPU self-test returned zero, fence count 8/8, Metal stage 5 registered. A desktop and applications were observed." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "The owner reached the desktop. Retained totals include 34.588 s GPU and 46.445 s wait, with no recorded submit holds." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "524 shared map references, 11718 GPU pending probes and 14601595 us attributed to closed intervals after pending. The 89047 to 97095 ms interval had 425 pad reports, 44 passes and 41 changes." },
     { kind = "device", reference = "README.md", revision = "f0a798f710b1bad2f4b9f536c8ce34eb9cf3616f", command = "Owner f0a798f Setup snapshot 1807 on Latitude 7455 on 2026-12-30", result = "Adreno X1-85 brought up at 63.16 s and AGXAccelerator attached at 67.35 s after Data replay, rendering 2556 XR10 Language Chooser frames with 0 WindowServer exits." },
@@ -361,18 +375,21 @@ procedure = [
     "Compare the DarwinBoot-reported physical base and usable window against the Yoga observations (MIDR 0x512F0011, base 0x880004000) on the first boot log."
 ]
 findings = [
+    "Kernel logged 333488 pages adopted outside the initial span with zero refused.",
     "The owned-memory window (0x180000000) and vmm-present defaults are inherited from the Yoga baseline; hamoa shares one DRAM layout across X1E bins."
 ]
 completion = [
     "hw.memsize reports the expected RAM and no WIMG fallbacks appear in the boot log on hardware."
 ]
 limits = [
-    "Hardware: NOT RUN. The exact usable DRAM window on this BIOS version is unknown."
+    "Total usable memory and sustained pressure behavior remain unverified."
 ]
 next_action = [
-    "Record the DarwinBoot memory map line from the first real boot."
+    "Collect page size and available memory from the target macOS."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Kernel logged 333488 pages adopted outside the initial span with zero refused." }
+]
 
 [[area]]
 id = "input"
@@ -380,7 +397,7 @@ status = "host-verified"
 components = []
 paths = ["package/yoga-usb/DellSafety.h", "package/yoga-usb/DellInput.h", "package/yoga-usb/DellGeni.h", "package/yoga-usb/DellBench.cpp", "package/yoga-usb/DellHid.cpp", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "tests/dell-*"]
 inputs = [
-    "HID-over-I2C keyboard at i2c0 0x5 (descriptor register 0x20) and touchpad at i2c0 0x2c (descriptor register 0x20); touchscreen at i2c8 physical address 0x34, VID:PID 1FD2:B011."
+    "HID-over-I2C keyboard at i2c0 0x5 (descriptor register 0x20) and touchpad at i2c0 0x2c (descriptor register 0x20); touchscreen on ACPI TSC1 with a firmware-selected address."
 ]
 configuration = [
     "QUP0 SE0, HID register 0x20, active-low TLMM67 and TLMM3. The desktop driver exposes a keyboard and a 16-bit relative pointer with Wheel and AC Pan. It requests volatile Precision Touchpad mode after descriptor checks. The short check does not register either device in macOS."
@@ -389,6 +406,7 @@ procedure = [
     "Check Thena PTP and padmode after boot. Test slow and rapid one-finger motion, physical click and drag, and vertical and horizontal two-finger scrolling. Record actual pointer response separately from padtime."
 ]
 findings = [
+    "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021.",
     "Precision mode selected. Keep physical scaling and measure actual two-finger movement on the next desktop run.",
     "Snapshot 4296 on c93e778 recorded 5323 pad reports, 5296 active and accepted, no refusals. Unlimited runs incorrectly discarded positive padtime intervals. Windows HidP report 0x54 spans 3528 by 2431 counts across 114.40 by 79.40 mm. Mode selection and scroll response on the new driver await a device test.",
     "Removed artificial 180 s / 900 s DellBench desktop runtime cutoffs while keeping 80 C / 85 C TSENS thermal protection; Snapshots 3138 (19f7ade, 36m41s) and 3361 (ba3a440) verified continuous QTEC0001 keyboard and DELL04F3 touchpad interaction through Setup Assistant.",
@@ -407,18 +425,19 @@ findings = [
     "The first preflight stopped before any GENI access. The follow-up rejects a pre-existing command and requests cancel with bit 2, then abort with bit 1 only for its own stalled transfer.",
     "Windows cached HID capabilities on the owner unit show QTEC0001 6243:0000 ID 1 keyboard at 9 bytes, DELL04F3 04f3:32fb ID 1 mouse at 9 bytes and ID 84 precision input at 29 bytes. No report contents were collected.",
     "Notable board difference: the Yoga input devices use descriptor register 0x1 at addresses 0x15/0x3a/0x2c, while the thena keyboard/touchpad sit at 0x5/0x2c with descriptor register 0x20; only the touchpad address 0x2c coincides.",
-    "The touchscreen reports at 0x34 with a zero-based descriptor register on this board (LP #2171354), a different controller than the Yoga Goodix 27C6:0123; treat the DT entry in thena as wrong until probed."
+    "A community touchscreen reports at 0x34 with a zero-based descriptor register (LP #2171354), a different controller than the Yoga Goodix 27C6:0123; verify the actual address on the owner unit."
 ]
 completion = [
     "Built-in keyboard and touchpad usable in macOS."
 ]
 limits = [
-    "Built-in arrows worked in the language picker on 3a5926d. Full keyboard coverage, clicking, gestures, touchscreen, multimedia, sustained cooling and pointer latency remain unverified."
+    "Precision capture does not prove native gestures. Do not assume the touchscreen address of another sample."
 ]
 next_action = [
-    "Compare post-copy counts and activity windows with actual submission holds and perceived response."
+    "Retain Dell transport. Check the 26C5035r multitouch consumer, contact reports and mouse fallback."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "15983 precision reports, 11904 accepted activity reports, zero rejected, two two-tip frames and no scroll." },
     { kind = "device", reference = "README.md", revision = "c93e778c95b7402eea60d1eb985c5df72cc457de", command = "Owner report, Windows HidP caps and CRC-verified USB-C snapshot 4296 on 2027-01-01", result = "Slow tracking despite 5296 accepted activities and no refusals. No reliable timing pairs or report mode breakdown on this build." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "7 active keyboard and 609 pad reports were accepted after first copy without drops or refusals. 33 of 35 grouped activity-to-paint intervals took at least 66 ms. Perceived latency remains unmeasured." },
@@ -459,6 +478,7 @@ procedure = [
     "Read both Thena WLAN rows. Validate the PCIe4 supply, reset and clock handoff before implementing PCI, MSI and SMMU support. Collect MHI and QMI evidence before selecting calibration data."
 ]
 findings = [
+    "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable.",
     "Read only Thena GPIOs and PCIe4 GCC status. The offline checker requires PCI subsystem, observed variant and valid QMI values for an exact board key.",
     "The Linux firmware index has this subsystem with no variant, DE01 and DE02. Board 255 may be a default if board_info_valid is clear. Require both QMI validity fields."
 ]
@@ -466,12 +486,13 @@ completion = [
     "Verify scan, secure association, DHCP and bidirectional traffic from macOS on this board."
 ]
 limits = [
-    "Wi-Fi unavailable at the first desktop. The new read-only observer has not run on the 7455. Votes and GPIO latch values cannot prove PCIe link state."
+    "Other Latitude 7455 results in sqlsec issue 107 are leads. Snapshot 5908 has no endpoint or DMA observation."
 ]
 next_action = [
-    "Collect Thena WLAN pins and pcie4 on the next USB-C boot. Check the clock validity masks and both CFG_GDSCR states against the board file."
+    "Verify macOS PCIe4 availability, observe link, root and endpoint identity, COMMAND and AER before evaluating the separate 7455 BME report. Then validate firmware, control service and traffic."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner Windows device inventory, static ACPI and macOS desktop observation", result = "Wireless unavailable. Windows identifies Dell NCM825A WCN7850, 17cb:1107 subsystem 105b:e0ee on PCI segment 4. Static ACPI BDF_DE02 gives variant DE02." },
 ]
 
@@ -490,6 +511,7 @@ procedure = [
     "Re-use the Yoga WSA8845 SoundWire bring-up verbatim (identical amplifier topology), then add the swr1/swr2 WCD9385 headphone path as a Dell-specific stage."
 ]
 findings = [
+    "Windows lists the Qualcomm audio DSP. No working macOS playback or recording has been established.",
     "This is the only X1E board of the three public ports with a WCD9385 headphone codec: the Yoga Slim 7x has no 3.5 mm jack and skips the codec entirely, so the headphone path has no baseline to inherit.",
     "The WSA8845 speaker topology, supplies (vreg_l15b_1p8, vreg_l12b_1p2) and port maps in the thena DTSI are byte-identical to the Yoga Slim 7x DTS.",
     "The ADSP audio topology on this board ships in dell/latitude-7455/adsp_dtbs.elf; the AudioReach subgraph IDs must be re-derived from the Dell blob."
@@ -501,9 +523,11 @@ limits = [
     "Hardware: NOT RUN. Audio is out of Stage 1 scope."
 ]
 next_action = [
-    "Collect the Dell adsp_dtbs.elf and cdsp_dtbs.elf from a DriverStore backup."
+    "Check the Dell ADSP topology, SoundWire wiring and codec routing before powering any amplifier."
 ]
-evidence = []
+evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Windows lists the Qualcomm audio DSP. No working macOS playback or recording has been established." }
+]
 
 [[area]]
 id = "power"
@@ -520,6 +544,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "Peak 64.2 C. STMP and RFAN each completed 1739 times without transfer errors.",
     "Retain the existing thermal controls while recording CPU activity. EC sends alone cannot establish RPM.",
     "DellSafety.h now records the inherited TSENS, EC and bus guards with units and associated polling intervals. Existing 80 C sustained and 85 C emergency thresholds are unchanged. These are software policy values, not hardware measurements.",
     "Snapshot 1597 on 099c7a2 ran the full 180.1 s pre-picture window without thermal power-off (peak 72.5 C across 910 checks, settling at 65.8..66.6 C, durable Thena deadline). Real silicon SE5 (pins=7/7, vote=0x8102afd0, s5=0x4000, parent=0x100001, proto=0x303, clk=0x71, scl=0xa02c1a, en=0x33c0007e, e1c=0, depth=16/32, 4x8) ACKed STMP(0x01, 459) (stmp_ok=1) before RFAN(0) stopped on residual RX IRQ 0x08000081 with state=0.",
@@ -554,9 +579,10 @@ limits = [
     "Successful EC transfers alone cannot establish fan rotation or RPM. Sensor calibration, sustained cooling and the cause of the earlier black screen remain unknown."
 ]
 next_action = [
-    "Check cooling in Windows first. On one supervised cold test compare actual fan behavior with Thena ec, temperature peaks and the stop reason. Stop on abnormal heat or stalled input."
+    "Compare temperatures with sustained workloads and confirm fan feedback independently."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Peak 64.2 C. STMP and RFAN each completed 1739 times without transfer errors." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "Peak 72.1 C with 8031 EC sends and zero send errors in the retained counters." },
     { kind = "device", reference = "README.md", revision = "8dc27b3e56aa8989fea48b8c0aec976e4cbd4328", command = "Owner 8dc27b3 Setup snapshot 2031 on Latitude 7455 on 2026-12-31", result = "278/278 7-channel STMP(0x01..0x07) sweeps and 278/278 RFAN(0) reads succeeded (raw=000001, valid=1), capping peak TSENS at 65.8 C across 291.4 s and actively cooling SoC Tj to 54.7 C before GUI Shut Down hit Halt/Restart Timed Out at IOPlatformExpert.cpp:884." },
     { kind = "device", reference = "README.md", revision = "f0a798f710b1bad2f4b9f536c8ce34eb9cf3616f", command = "Owner f0a798f Setup snapshot 1807 on Latitude 7455 on 2026-12-30", result = "211/211 STMP(0x01) writes and 211/211 RFAN(0) reads succeeded on QUP0 SE5, while physical FAN1 stayed off (0xFFFF) until 80.0 C 3-strike cutoff (84.8 C), motivating 7-channel STMP(0x01..0x07) thermal feed." },
@@ -604,6 +630,7 @@ procedure = [
     "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "Both snapshot CRCs passed. Snapshot 5908 retained 981035 bytes, panic flag zero, final timestamp about 1775 s.",
     "Retain long-session trail records using format widths, chronology and validated fields. Record cluster and radio handoff diagnostics without raw device identifiers.",
     "The f5d4fed snapshot path captures AKS selector status and aggregate counts without recording credentials. The obsolete 15 minute GUI notice was removed. Thena padmode counts mouse, precision, two-tip and scroll frames separately. Thena padtime accepts nonzero intervals on unlimited runs and uses 64-bit durations.",
     "Snapshot 2253 on fff8a2c confirmed selector 84 kIOReturnUnsupportedMode allowed Setup Assistant UI initialization to proceed continuously across 3040 XR10 frames (188 keyboard / 776 touchpad reports, 66.2 C peak -> 56.3 C with 254/254 7-channel STMP sweeps); disable the 180 s / 900 s artificial bench deadline while preserving 80 C / 85 C thermal and sensor-loss shutdowns.",
@@ -633,9 +660,10 @@ limits = [
     "Thena ec records transfer counts and raw responses. A successful read may still contain an invalid RPM value. Emergency stops may preempt persistence. A run line alone cannot establish the cause."
 ]
 next_action = [
-    "Record the exact build and snapshot number. Compare Data replay, GPU readiness, Thena ec and the final thermal status with the observed screen and fan behavior."
+    "Compare the sanitized hardware service counts with USB telemetry. Do not publish the complete log."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Both snapshot CRCs passed. Snapshot 5908 retained 981035 bytes, panic flag zero, final timestamp about 1775 s." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "CRC-valid snapshots 5499 and 5500. Last timestamp 8173.691 s with a shutdown request, missing 427837 middle bytes." },
     { kind = "device", reference = "README.md", revision = "8dc27b3e56aa8989fea48b8c0aec976e4cbd4328", command = "Owner 8dc27b3 Setup snapshot 2031 and Pocket captures 039-041 on 2026-12-31", result = "Captured 291.4 s active-cooling run (peak 65.8 C -> 54.7 C, 0 WindowServer exits, 37 keyboard and 765 touchpad active post-copy reports) and pinpointed NO_OWNERS_ALERT_TITLE to aks_fv_sidp_status selector 84 plus shutdown panic to null PE_halt_restart." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "Verified slots 1109 and 1110 belong to trial 988. No panic flag, one WindowServer start and no recorded exit. A running status cannot establish the shutdown cause." },
@@ -678,6 +706,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "The MM1 build ran on the external device. The owner confirmed desktop and applications.",
     "Include DellWifi.cpp in the USB-C source set. Keep firmware and the offline board catalog out of the kernel.",
     "scripts/build-yoga-usb-storage.py wires YogaDataStore (16 GiB in-place page store + active-checkpoint split-container APFS Data role 0x0040 -> 0x0000 healer) into NativeRamBlock while yoga-macos-startup.patch publishes IORegistry Role=Data / RoleValue=0x0040 after early boot.",
     "8dc27b3. The archived MM1 build for 26C5035r passed SHA256SUMS and all 12 payload size and SHA-256 checks. The local ESP ZIP SHA-256 is 8c309d366e3a34413097d13e67065debabed859c35d72a40ab90540abe7500cc.",
@@ -707,12 +736,13 @@ completion = [
     "CI produces a sha-verified ESP zip on every push to main."
 ]
 limits = [
-    "Snapshot 1807 is an earlier test on f0a798f. The 8dc27b3 MM1 prelink report records mapping_complete=true, loadable=false and runtime_qualified=false. No device result for 8dc27b3."
+    "The MM1 deployment and Actions are separate. Neither hosted kernel job for 9dbfefa obtained a runner."
 ]
 next_action = [
-    "Record the CI artifact separately from the MM1 build. Verify the exact revision and existing Data extent on the original direct enclosure before comparing hardware results."
+    "Preserve the known-good kit and record the exact revision for each subsequent module test."
 ]
 evidence = [
+    { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "The MM1 build ran on the external device. The owner confirmed desktop and applications." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "Owner confirmed desktop on the external USB-C e5ab065 build. Device tests for later builds remain separate." },
     { kind = "host", reference = "README.md", revision = "8dc27b3e56aa8989fea48b8c0aec976e4cbd4328", command = "MM1 archived build 20261230T170345Z-8dc27b3-build-xodqVbI, shasum -a 256 -c SHA256SUMS and ZIP verification against manifest.json", result = "Build exit code 0. Manifest, ESP ZIP and all 12 payloads verified. Hardware: NOT RUN." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "The Windows receipt selected persistent 691d9f9 on the original direct bridge. Both snapshots and the Windows Data inspection agreed on the journal cursor." },
