@@ -208,6 +208,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "Snapshot 6137 resumed V2 in 427 ms with 968724 allocated pages. The button repair keeps the existing USB-C root, V2 geometry and input worker.",
     "The USB input worker offers validated ELAN frames to the MT2 service. The read-only PCIe4 observer leaves PCIe6a, the external root and the V2 layout alone.",
     "V2 resumed in 425 ms with 829502 allocations, matching the preboot count. Root reads 26472 with zero errors.",
     "Keep the working V2 mapping, layout and account data in place for desktop comparisons.",
@@ -408,7 +409,8 @@ procedure = [
     "Check Thena PTP and padmode after boot. Test slow and rapid one-finger motion, physical click and drag, and vertical and horizontal two-finger scrolling. Record actual pointer response separately from padtime."
 ]
 findings = [
-    "Peer integration V1. Windows HidP setters on scratch reports confirmed five ELAN collections with tip bit 1 and confidence bit 0. The 26C5035r Trackpad HID Bridge - MT personality matches 05ac:0002 usage 01/02. Host replay covers contact turnover, palm state, handoff, button release and fallback. Hardware gestures pending.",
+    "40cc609 suppressed the working pointer button during native tracking. The repair routes the ELAN switch through the independent pointer, latches secondary on two or more confident tips at press and clears the MT2 button bit. 243 synthetic HidP combinations confirmed switch independence from all five contact slots. No pressure field was found.",
+    "Peer integration V1. Windows HidP setters on scratch reports confirmed five ELAN collections with tip bit 1 and confidence bit 0. The 26C5035r Trackpad HID Bridge - MT personality matches 05ac:0002 usage 01/02. Host replay covers contact turnover, palm state, handoff, button release and fallback.",
     "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021.",
     "Precision mode selected. Keep physical scaling and measure actual two-finger movement on the next desktop run.",
     "Snapshot 4296 on c93e778 recorded 5323 pad reports, 5296 active and accepted, no refusals. Unlimited runs incorrectly discarded positive padtime intervals. Windows HidP report 0x54 spans 3528 by 2431 counts across 114.40 by 79.40 mm. Mode selection and scroll response on the new driver await a device test.",
@@ -437,9 +439,10 @@ limits = [
     "Precision capture does not prove native gestures. Do not assume the touchscreen address of another sample."
 ]
 next_action = [
-    "On the new candidate check Thena MT stack, features, native and fallback, then test tap, drag, pinch and swipe separately."
+    "Compare Thena Click raw_down and raw_up with left, right, released, neutral and failed. Test press, drag and release, then check Tap to click and Secondary click in Trackpad settings. Confirm taps and gestures separately."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "40cc609fea2305afc3d4ba6d1d7205d28c128d4d", command = "Owner observation and CRC-verified USB-C snapshot 6137", result = "Physical, tap and two-finger clicks failed. MT stack=f, 11166 native frames, 5 fallback, 395 tails, 0 submission errors and 4 contacts peak. The prior log did not count switch edges." },
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "15983 precision reports, 11904 accepted activity reports, zero rejected, two two-tip frames and no scroll." },
     { kind = "device", reference = "README.md", revision = "c93e778c95b7402eea60d1eb985c5df72cc457de", command = "Owner report, Windows HidP caps and CRC-verified USB-C snapshot 4296 on 2027-01-01", result = "Slow tracking despite 5296 accepted activities and no refusals. No reliable timing pairs or report mode breakdown on this build." },
@@ -481,6 +484,7 @@ procedure = [
     "Inspect Thena WLAN fabric, parf, rp, atu, ep and either enumerated or stop. Record COMMAND and AER before evaluating the peer BME repair. Collect MHI and QMI evidence before selecting calibration data."
 ]
 findings = [
+    "Snapshot 6137 reached the WCN7850 configuration page through a Gen3 x2 link. Both functions were in D0 with bus mastering clear. The button repair leaves this read-only observer unchanged.",
     "Read-only PCIe4 enumeration follows PARF, DBI, outbound iATU and the WCN7850 configuration page. Host tests cover power loss, invalid translation, link changes, malformed capabilities and MMIO failures. No radio or configuration writes.",
     "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable.",
     "Read only Thena GPIOs and PCIe4 GCC status. The offline checker requires PCI subsystem, observed variant and valid QMI values for an exact board key.",
@@ -493,9 +497,10 @@ limits = [
     "Other Latitude 7455 results in sqlsec issue 107 are leads. Snapshot 5908 has no endpoint or DMA observation."
 ]
 next_action = [
-    "Verify macOS PCIe4 availability, observe link, root and endpoint identity, COMMAND and AER before evaluating the separate 7455 BME report. Then validate firmware, control service and traffic."
+    "After input recovery, use snapshot 6137 to assess the peer BME findings and DMA prerequisites. Then validate firmware, control service and traffic."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "40cc609fea2305afc3d4ba6d1d7205d28c128d4d", command = "CRC-verified USB-C snapshot 6137", result = "Read-only enumeration reached 17cb:1107. Root COMMAND 0x3, endpoint COMMAND 0x0. Both AER samples had UE=CE=0. Wi-Fi remains unavailable." },
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner Windows device inventory, static ACPI and macOS desktop observation", result = "Wireless unavailable. Windows identifies Dell NCM825A WCN7850, 17cb:1107 subsystem 105b:e0ee on PCI segment 4. Static ACPI BDF_DE02 gives variant DE02." },
 ]
@@ -548,6 +553,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "The click repair uses the existing poll cadence for failed releases. Snapshot 6137 peaked at 64.6 C with 334 successful EC temperature updates and zero failures. No timer or thermal limit changed.",
     "No safety threshold changed. Hardware state gates PCIe4 reads. The observer does not change GPIO, EC, vote registers or domain controls.",
     "Peak 64.2 C. STMP and RFAN each completed 1739 times without transfer errors.",
     "Retain the existing thermal controls while recording CPU activity. EC sends alone cannot establish RPM.",
@@ -712,6 +718,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "The optional user-session sampler now reports only named tap and secondary-click switches, distinguishing explicit off from unset or unavailable. The boot package changes no login or system preferences.",
     "The optional service inventory includes Apple multitouch and its user client. The boot package retains the current USB-C layout, firmware selection and GPU addon.",
     "The MM1 build ran on the external device. The owner confirmed desktop and applications.",
     "Include DellWifi.cpp in the USB-C source set. Keep firmware and the offline board catalog out of the kernel.",

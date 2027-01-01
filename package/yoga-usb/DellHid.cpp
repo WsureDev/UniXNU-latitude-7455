@@ -283,7 +283,8 @@ extern "C" bool dell_mt_report(Thena::Frame frame,const uint8_t *buf,unsigned le
         stack=attachedStack(bridge);
         save(stats.stack,stack);
     }
-    if (!route.choose(contacts.active(),stack&Client)) {
+    const bool engaged=contacts.active();
+    if (!route.choose(engaged,stack&Client)) {
         // The Apple driver may need an empty frame to create its device.
         // Never send a physical press to two services on the same stroke.
         if (encoder.busy()) releaseMT(now);
@@ -291,9 +292,13 @@ extern "C" bool dell_mt_report(Thena::Frame frame,const uint8_t *buf,unsigned le
         add(stats.fallback);
         return false;
     }
+    // Keep the original button in route.active, including a press with no
+    // contact. DellBench owns both edges on the independent HID pointer.
+    // The native client receives only paths and macOS handles tap gestures.
+    contacts.button=false;
     if (!encoder.update(contacts) || !sendMT(now)) {
         releaseMT(now);
-        route.fallback(contacts.active());
+        route.fallback(engaged);
         return false;
     }
     add(stats.native);

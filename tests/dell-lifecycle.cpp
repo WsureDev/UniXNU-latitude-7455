@@ -20,7 +20,9 @@ static void dell_bootlog_row(const char *line,unsigned n) {
 static unsigned historyWrites,historyStop;
 static void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop);
 static void dell_mt_status() {}
-static bool dell_mt_report(Frame,const uint8_t *,unsigned,uint64_t) { return false; }
+static bool takeMT, padInterrupt;
+static uint8_t clickPacket[inputBytes(Pad)];
+static bool dell_mt_report(Frame f,const uint8_t *,unsigned,uint64_t) { return takeMT && f==Precision; }
 static void dell_hid_launch() { assert(armed && ++starts==1); }
 static void IOSleep(unsigned ms) {
     clockUs+=1000u*ms;
@@ -129,6 +131,7 @@ struct FakeHardware {
             if (scenario>=33) {
                 if (!(acks&mask)) { v=mask==2 && !padWaits++ ? 1u:0u;return true; }
                 unsigned p=mask==1 ? 0:1;
+                if (scenario==92) { v=!(p && padInterrupt);return true; }
                 unsigned events=1;
                 if (scenario==33 || (scenario==34 && p==1) || (scenario==35 && p==0)) events=0;
                 if (scenario==43 && p==1) events=2;
@@ -167,6 +170,12 @@ struct FakeHardware {
                 unsigned p=mask==1 ? 0:1;
                 ++reads[p];
                 assert(q.layouts[p]==1 && q.ons[p]==(p==0 ? 3u:1u));
+                if (scenario==92 && p) {
+                    assert(padInterrupt);
+                    memcpy(q.data,clickPacket,sizeof clickPacket);
+                    padInterrupt=false;
+                    return true;
+                }
                 if (scenario==36 || scenario==56 || (scenario==59 && !p && reads[p]>35)) return true; // releases and no motion
                 if (scenario==37) {
                     if (p==0) { put16(q.data,5);q.data[2]=2; }
@@ -428,6 +437,80 @@ static void exerciseUnlimited() {
     assert(false);
 }
 
+// Drive the real worker from fake ELAN interrupts. The MT fixture tests the
+// actual native encoder separately. This one observes both pointer paths.
+static string buttonTrace;
+static unsigned rejectEdges;
+static bool receiveClick(unsigned port,const uint8_t *bytes,unsigned n) {
+    assert(port==Pad && n==pointerBytes);
+    if (takeMT) for (unsigned j=1;j<n;++j) assert(bytes[j]==0);
+    if (rejectEdges) { --rejectEdges;return false; }
+    buttonTrace+=char('0'+bytes[0]);
+    return true;
+}
+static void exerciseClicks() {
+    assert(!shortCheck && !timedDesktop);
+    set(published,load(usable));
+    takeMT=true;
+    auto inject=[]() {
+        padInterrupt=true;
+        poll(receiveClick);
+        assert(!padInterrupt);
+    };
+    auto ptp=[&](bool down,std::initializer_list<unsigned> flags) {
+        memset(clickPacket,0,sizeof clickPacket);
+        put16(clickPacket,sizeof clickPacket);
+        clickPacket[2]=0x54;
+        clickPacket[3]=uint8_t((flags.size()<<4)|unsigned(down));
+        unsigned index=0;
+        for (unsigned f:flags) {
+            uint8_t *p=clickPacket+6+index*5;
+            p[0]=uint8_t(index*16+f);
+            put16(p+1,unsigned(busIO.reads[Pad]));
+            put16(p+3,index++);
+        }
+        inject();
+    };
+    // Empty contacts, press, movement, drag, release with tip still down.
+    ptp(false,{}); ptp(true,{}); ptp(true,{3}); ptp(true,{3,3});
+    poll(receiveClick); ptp(false,{3}); ptp(false,{});
+    assert(buttonTrace=="10" && clicks.left==1 && clicks.released==1);
+    ptp(true,{3,3}); ptp(true,{3,1}); ptp(true,{}); ptp(false,{});
+    assert(buttonTrace=="1020" && clicks.right==1 && clicks.released==2);
+    padStatus();
+    assert(trace.find("Thena Click raw_down=2 raw_up=2 left=1 right=1 released=2 neutral=0 failed=0\n")!=string::npos);
+    // A palm and a lift must not contribute to right click. A native tap
+    // itself is not a mechanical press and generates no duplicate down.
+    buttonTrace.clear();
+    ptp(true,{3,2,1}); ptp(false,{3,1}); ptp(false,{3,3}); ptp(false,{});
+    assert(buttonTrace=="10");
+    // MT failure mid-drag reuses the held right mask on ordinary reports.
+    buttonTrace.clear();
+    ptp(true,{3,3,3}); takeMT=false; ptp(true,{3}); ptp(true,{3}); ptp(false,{});
+    assert(buttonTrace=="2220" && clicks.right==2);
+    // A malformed packet releases once. No second click while still held.
+    buttonTrace.clear(); takeMT=true;
+    ptp(true,{3}); put16(clickPacket,1); inject(); ptp(true,{3});ptp(false,{});
+    assert(buttonTrace=="10" && clicks.neutral==1);
+    // Both the up and its emergency zero are refused. An idle poll must
+    // finish the outstanding release without a new interrupt.
+    buttonTrace.clear();ptp(true,{3,3});rejectEdges=2;ptp(false,{});
+    assert(buttonTrace=="2" && clickpad.releasePending && clicks.failed==2);
+    poll(receiveClick);poll(receiveClick);
+    assert(buttonTrace=="20" && !clickpad.releasePending && clicks.neutral==2);
+    buttonTrace.clear(); rejectEdges=1;ptp(true,{3});ptp(true,{3});ptp(false,{});
+    assert(buttonTrace=="0" && clicks.failed==3);
+    // Relative reports keep real button masks. A protocol change while
+    // held must clear the previous owner before the next down.
+    buttonTrace.clear(); takeMT=false;
+    ptp(true,{3}); put16(clickPacket,11); clickPacket[2]=1; clickPacket[3]=3; inject();
+    takeMT=true; ptp(true,{3,3});ptp(false,{});
+    assert(buttonTrace=="103020");
+    buttonTrace.clear();ptp(true,{3});put16(clickPacket,0);inject();
+    assert(buttonTrace=="10" && !(load(usable)&(1u<<Pad)));
+    puts("PASS physical clicks, secondary latch, fallback, idle release, rejection, reset and mode switch");
+}
+
 int main(int argc,char **argv) {
     assert(argc==2);scenario=unsigned(std::stoi(argv[1]));
     try {
@@ -437,6 +520,7 @@ int main(int argc,char **argv) {
         dell_bench_start();
         assert(wifiReads==1);
         assert(!shortCheck && armed);
+        if (scenario==92) {exerciseClicks();return 0;}
         if (scenario>=89) exerciseUnlimited();
         if (scenario>=71) exerciseSetup();
         if (scenario>=60) {

@@ -18,11 +18,44 @@ The owner reached the macOS 27.3 desktop on e5ab065 and ran applications on
 read-only PCIe4 power observations. On that build the ELAN pad appeared as a
 mouse and Wi-Fi remained unavailable.
 
-### Peer integration V1 · hardware test pending
+### Physical click repair · hardware test pending
 
-This candidate keeps the USB-C root, V2 data layout and GPU plugin. It adds
-an Apple multitouch bridge and read-only PCIe4 enumeration. It does not
-enable radio DMA, load WLAN firmware or change Windows boot settings.
+On `40cc609` the owner reported that pressing, tapping and two-finger
+clicking failed. USB snapshot 6137 recorded 11,171 precision reports,
+11,166 native submissions, five fallback frames and zero MT submission
+errors. The client attached (`stack=f`) and the peak was four contacts.
+The driver had stopped forwarding the pad's switch to the working pointer
+once the Apple multitouch client took control. We have no switch counts
+from that build.
+
+The repair follows the [other Latitude 7455 button route](https://github.com/ZoroHasaky/Hackintosh-Latitude-7455/blob/fbfb094727e9fe19046eb482011dca9666096eaf/tools/stage1-kc/native-input/SnapI2CHID/pointer.cpp#L181-L203)
+and [Snapintosh's clickpad mapping](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/e1ce8a02346cedc916cbd1c2065c2161aee63696/tools/stage1-kc/native-input/X1EClickpad.h#L4-L33).
+Windows HID descriptor tests confirmed one switch in ELAN report `0x54`
+and no pressure field. The independent pointer sends a secondary press
+for two or more confident tips and a primary press otherwise, even with
+no active tip. It keeps that choice until release. With native tracking
+it sends only zero-motion button transitions. MT2 receives contacts with
+the physical click bit clear. macOS retains ownership of tap gestures.
+
+1. At login test a physical press. On the desktop test single clicks,
+   dragging, release and a two-finger physical click. Check for duplicates.
+2. In System Settings → Trackpad → Point & Click, enable Tap to click
+   and choose a two-finger secondary click. Test both taps separately.
+   The 26C5035r bridge personality defaults to `Clicking=0`. This is a
+   device default, and a user's saved preference may differ.
+3. Compare the new `Thena Click` counters before and after a physical
+   press. `raw_down/raw_up` count switch edges. `left/right` count accepted
+   downs, `released` counts normal ups and `neutral` counts recovery
+   releases. `failed` counts rejected transitions. A tap alone should not
+   increment these counters. Confirm the actual UI response separately.
+
+### Peer integration V1 · snapshot 6137
+
+The USB-C root, V2 data layout and GPU plugin are unchanged. V2 resumed
+in 427 ms with 968,724 allocated pages. The read-only PCIe4 observer
+found the WCN7850 endpoint at Gen3 ×2 in D0. Root COMMAND was `0x3`,
+endpoint COMMAND was `0x0`, bus mastering was off on both and the sampled
+AER error registers were zero. No WLAN firmware or DMA was enabled.
 
 | Test on this Latitude | Evidence to collect |
 |---|---|
@@ -36,7 +69,7 @@ format](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/e1ce8a02346cedc916c
 A [second Latitude](https://github.com/ZoroHasaky/Hackintosh-Latitude-7455/blob/fbfb094727e9fe19046eb482011dca9666096eaf/docs/zh-CN/dell-7455.md)
 reported the same ELAN device. Windows HID parser checks on this unit
 confirmed five parallel slots with confidence in bit 0 and tip in bit 1.
-The driver selects one owner per gesture. It uses the original mouse when
+The driver selects one motion owner per gesture. It uses the original mouse when
 the MT client is absent and recovers on failed submission. `fallback`
 counts mouse-routed PTP frames, `tails` counts completion frames, and
 `peak` counts simultaneous tips. The previous `padmode scroll` value

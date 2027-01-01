@@ -106,6 +106,7 @@ static bool failNext;
 struct Fake {
     bool submitMT(const uint8_t *b,unsigned n) {
         assert(n>=prefix && n<=capacity && b[0]==2 && b[8]==0x31);
+        assert(!b[1] && !(b[9]&(FLAG_BUTTON|FLAG_HOST_CLICK)));
         ++sent;
         if (failNext) {failNext=false;return false;}
         return true;
@@ -144,6 +145,20 @@ static void routing() {
     p.add(1,4,0,0);
     assert(offer() && encoder.busy());
     assert(!dell_mt_report(Invalid,nullptr,0,3) && !encoder.busy());
+    p={};p.b[3]=1;
+    assert(offer() && route.active && !encoder.button);
+    stacks=0;
+    p.add(0,0,100,200);
+    assert(offer() && route.active && !encoder.button);
+    p={};assert(offer() && !route.active);
+    p.b[3]=1;assert(!offer()); // a new click may change owners
+    p={};assert(!offer());
+    stacks=Interface|Driver|Device|Client;
+    p.b[3]=1;failNext=true;
+    assert(!offer() && route.active && !route.native);
+    assert(!offer() && route.active); // no re-probe during a failed button-only press
+    p={};assert(!offer() && !route.active);
+    puts("PASS MT2 contact path excludes every physical press and keeps button-only ownership");
 }
 int main() {
     features(); frames(); routing();

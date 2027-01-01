@@ -14,6 +14,26 @@ fi
 version=$(sw_vers -buildVersion 2>/dev/null) || version=unknown
 case "$version" in ''|*[!A-Za-z0-9]*) version=unknown ;; esac
 printf 'macOS_build=%s\n' "$version"
+# Read only named switches, as this login session. A missing value is
+# distinct from an explicit zero. Never print the raw defaults response.
+switch_value() {
+    label=$1
+    shift
+    if setting=$(defaults "$@" 2>/dev/null); then
+        case "$setting" in
+            1|YES|true) value=1 ;;
+            0|NO|false) value=0 ;;
+            *) value=unknown ;;
+        esac
+    else
+        value=unset_or_unavailable
+    fi
+    printf '%s=%s\n' "$label" "$value"
+}
+switch_value trackpad_clicking read com.apple.AppleMultitouchTrackpad Clicking
+switch_value trackpad_secondary read com.apple.AppleMultitouchTrackpad TrackpadRightClick
+switch_value tap_behavior read NSGlobalDomain com.apple.mouse.tapBehavior
+switch_value tap_behavior_host -currentHost read NSGlobalDomain com.apple.mouse.tapBehavior
 for field in hw.ncpu hw.memsize hw.pagesize hw.perflevel0.physicalcpu; do
     n=$(sysctl -n "$field" 2>/dev/null) || n=unknown
     case "$n" in ''|*[!0-9]*) n=unknown ;; esac

@@ -55,6 +55,6 @@ for spec in "true:false" "false:true" "false:false";do
         for i in {0..32};do "$work/runner" "$i";done
         for i in {49..88};do "$work/runner" "$i";done
     else
-        for i in 89 90 91;do "$work/runner" "$i";done
+        for i in 89 90 91 92;do "$work/runner" "$i";done
     fi
 done

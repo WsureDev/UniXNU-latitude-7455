@@ -133,6 +133,8 @@ enum Frame : unsigned { Invalid, NoEvent, ResetDone, Keyboard, Relative, Precisi
 struct Output {
     uint8_t bytes[keyboardBytes];
     unsigned count;
+    // Metadata for the clickpad, never part of a HID output report.
+    unsigned confidentTips;
     void move(int dx,int dy) {
         const uint16_t x=uint16_t(dx), y=uint16_t(dy);
         bytes[1]=uint8_t(x); bytes[2]=uint8_t(x>>8);
@@ -199,7 +201,7 @@ struct Translator {
         if (contacts > 5) return Invalid;
         unsigned next=0, tips=0;
         int nx=0,ny=0;
-        if (contacts==1 || contacts==2) {
+        if (contacts) {
             for (unsigned i = 0; i < 5; ++i) {
                 const uint8_t *c = b + 4 + 5*i;
                 if ((c[0] & 3) != 3) continue;
@@ -212,7 +214,10 @@ struct Translator {
             }
         }
         out.bytes[0] = b[1] & 1;
-        if (tips && tips==contacts) {
+        // Contact Count includes lifts. Only distinct, confident live tips
+        // can turn the single switch into a secondary click.
+        if (tips<=contacts) out.confidentTips=tips;
+        if (tips && tips==contacts && tips<=2) {
             if (tracking && next==ids) {
                 if (tips==1) out.move(nx-x,ny-y);
                 else {

@@ -47,9 +47,9 @@ constexpr unsigned HEADER_BYTES = 8u;
 constexpr unsigned FRAME_HEADER = 4u;
 constexpr unsigned CONTACT_BYTES = 9u;
 
-/* The 0x31 frame header's flags (byte 1). Host click off: the physical button is the device button
- * bit, which HSTouch's TrackpadAlgStage takes as the raw button state (and does its own secondary
- * click); host click on would make it detect clicks from contact force instead. */
+/* The 0x31 frame header's flags (byte 1). The generic encoder can encode
+ * a device button. The Latitude routes it separately and never requests
+ * host click detection from the ELAN's absent force sensor. */
 constexpr unsigned FLAG_BUTTON = 0x01u;
 constexpr unsigned FLAG_HOST_CLICK = 0x04u;
 constexpr unsigned HOST_CLICK = 0u;

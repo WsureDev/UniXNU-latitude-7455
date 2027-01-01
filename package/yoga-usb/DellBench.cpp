@@ -88,6 +88,12 @@ static Endpoint ep[Ports];
 static Translator decode[Ports];
 static unsigned maxDC, latest, samples, usable, published, reported[Ports], delivered[Ports], drops, health;
 static unsigned padMouse,padPrecision,padTwoTips,padScroll,precisionSelected;
+// Only aggregate press/release transitions. Written by the input worker,
+// sampled atomically by the existing desktop statistics worker.
+struct ClickStats {
+    unsigned rawDown,rawUp,left,right,released,neutral,failed;
+};
+static ClickStats clicks;
 static uint64_t until;
 // One poller. The desktop monitor uses atomic loads of shared counters.
 // A reset acknowledgement is never a sample. No input contents are logged.
@@ -189,6 +195,11 @@ static void padStatus() {
         "\nThena padmode mouse=%u precision=%u two_tips=%u scroll=%u\n",
         load(padMouse),load(padPrecision),load(padTwoTips),load(padScroll));
     if(mode>0 && mode<int(sizeof text))dell_bootlog_row(text,unsigned(mode));
+    const int buttons=snprintf(text,sizeof text,
+        "\nThena Click raw_down=%u raw_up=%u left=%u right=%u released=%u neutral=%u failed=%u\n",
+        load(clicks.rawDown),load(clicks.rawUp),load(clicks.left),load(clicks.right),
+        load(clicks.released),load(clicks.neutral),load(clicks.failed));
+    if(buttons>0 && buttons<int(sizeof text))dell_bootlog_row(text,unsigned(buttons));
 }
 // Wake sooner only after a new non-neutral pad submission past first GOP.
 // No extra read unless the same existing active-low check requests it.
@@ -534,14 +545,92 @@ static void hardware() {
            load(usable),load(health),bus.last,bus.done,bus.errors);
 }
 
+// ELAN 04f3:32fb has one physical switch in report 0x54. As on the
+// Snapintosh Latitude port (X1EClickpad), classify only on the down edge.
+// Our previously working two-button pointer owns that edge through release,
+// even if the MT client changes state or a finger lifts during the drag.
+struct Clickpad {
+    enum : uint8_t { Primary=1, Secondary=2 }; // pointerDescriptor, Button 1/2
+    bool raw, releasePending, relativeDown;
+    uint8_t held, accepted;
+
+    bool neutralize(Send send) {
+        const uint8_t zero[pointerBytes]={};
+        held=0;
+        // Keep raw latched across a bad packet. A held switch must not
+        // generate a second click when the next valid packet arrives.
+        if (!send(Pad,zero,pointerBytes)) {
+            releasePending=accepted!=0 || relativeDown;
+            if (accepted) inc(clicks.failed);
+            return false;
+        }
+        if (accepted) inc(clicks.neutral);
+        accepted=0;
+        relativeDown=false;
+        releasePending=false;
+        return true;
+    }
+
+    bool submit(Send send,Frame frame,Output out,bool native) {
+        if (frame==Relative) {
+            // Report 1 has actual left and right bits. Never reinterpret it
+            // as a single-switch press or leave an old PTP drag stuck.
+            raw=false;
+            if ((accepted || releasePending) && !neutralize(send)) return false;
+            held=0;
+            if (!send(Pad,out.bytes,out.count)) return false;
+            relativeDown=out.bytes[0]!=0;
+            return true;
+        }
+        if (relativeDown && !neutralize(send)) return false;
+        const bool down=out.bytes[0]!=0;
+        if (raw!=down) {
+            raw=down;
+            if (down) {
+                inc(clicks.rawDown);
+                held=out.confidentTips>=2 ? Secondary : Primary;
+            } else {
+                inc(clicks.rawUp);
+                held=0;
+            }
+        }
+        if (releasePending) return false;
+        const bool edge=held!=accepted;
+        if (native) {
+            // Native owns all motion, wheels and tap recognition. Supply
+            // only the switch transitions, each with zero motion and wheel.
+            if (!edge) return true;
+            out={};
+            out.count=pointerBytes;
+        }
+        out.bytes[0]=held;
+        if (!send(Pad,out.bytes,out.count)) {
+            if (edge) inc(clicks.failed);
+            return false;
+        }
+        if (edge) {
+            if (!held) inc(clicks.released);
+            else inc(held==Secondary ? clicks.right : clicks.left);
+            accepted=held;
+        }
+        return true;
+    }
+};
+static Clickpad clickpad;
+
 static void silence(unsigned i, Send send) {
     const uint8_t zero[sizeof(Output::bytes)]={};
-    if (send && i==Pad) (void)dell_mt_report(Invalid,nullptr,0,xhci_now_us());
-    if (send) (void)send(i,zero,outputBytes(i));
+    if (send && i==Pad) {
+        (void)dell_mt_report(Invalid,nullptr,0,xhci_now_us());
+        (void)clickpad.neutralize(send);
+    } else if (send) (void)send(i,zero,outputBytes(i));
     decode[i].invalidate();
 }
 static void poll(Send send) {
     unsigned mask=load(usable);
+    // A rejected up followed by a rejected neutral still needs a release,
+    // even on an idle poll with no new interrupt. No busy wait or retry cap.
+    if (send && clickpad.releasePending) (void)clickpad.neutralize(send);
     for (unsigned i=0; i<Ports; ++i) {
         if (!(mask&(1u<<i))) continue;
         const Port p=Port(i);
@@ -594,7 +683,8 @@ static void poll(Send send) {
             // "after" measures non-neutral reports submitted after the first
             // successful GOP copy. It cannot establish cursor movement.
             const bool visible=engaged && __atomic_load_n(&firstCopyUs,__ATOMIC_ACQUIRE);
-            if (deliver && !native && !deliver(i,out.bytes,out.count)) {
+            if (deliver && !(p==Pad ? clickpad.submit(deliver,frame,out,native)
+                                    : deliver(i,out.bytes,out.count))) {
                 inc(refused[i]);
                 inc(drops);
                 silence(i,deliver);
@@ -708,7 +798,7 @@ extern "C" void dell_input_pump(unsigned mask,Thena::Send send) {
         dell_hid_checkpoint(Thena::Running);
     }
     unsigned budget=0;
-    while (dell_input_mask() && !Thena::load(Thena::stopping)) {
+    while ((dell_input_mask() || Thena::clickpad.releasePending) && !Thena::load(Thena::stopping)) {
         const unsigned previous=Thena::load(Thena::afterCopy[Thena::Pad]);
         Thena::poll(send);
         IOSleep(Thena::inputSleep(previous,budget));
