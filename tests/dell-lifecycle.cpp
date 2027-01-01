@@ -19,6 +19,8 @@ static void dell_bootlog_row(const char *line,unsigned n) {
 }
 static unsigned historyWrites,historyStop;
 static void dell_boot_trail(unsigned ms,unsigned peak,unsigned key,unsigned pad,unsigned copy,unsigned stop);
+static void dell_mt_status() {}
+static bool dell_mt_report(Frame,const uint8_t *,unsigned,uint64_t) { return false; }
 static void dell_hid_launch() { assert(armed && ++starts==1); }
 static void IOSleep(unsigned ms) {
     clockUs+=1000u*ms;

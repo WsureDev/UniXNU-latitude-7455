@@ -341,7 +341,9 @@ hid_late = hid_out / 'DellHid.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_DellHid.cpp', hid_obj, hid_late])
 extra_objects += [hid_late, hid_out / 'hid-bindings.o', hid_out / 'hid-addresses.o']
-extra_sources += [hid_path, hid_src, probe.with_name('DellInput.h'), family / 'IOHIDFamily/IOHIDDevice.h']
+extra_sources += [hid_path, hid_src, family / 'IOHIDFamily/IOHIDDevice.h']
+extra_sources += [probe.with_name(name) for name in
+                  ('DellInput.h', 'DellSafety.h', 'DellMultitouch.h', 'DellMtReport.h')]
 print(f"Thena IOHID: {len(hid_slots)} layout checks, {len(hc['hid_bindings'])} original bindings")
 
 archive = out / 'libNativeLegacyDisplay.late.a'

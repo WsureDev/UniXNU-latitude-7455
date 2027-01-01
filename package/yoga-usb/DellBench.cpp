@@ -19,6 +19,8 @@ extern "C" void yoga_bootlog_putc(char);
 extern "C" uint64_t xhci_now_us(void);
 extern "C" void dell_bootlog_row(const char *,unsigned);
 extern "C" void dell_hid_launch(void);
+extern "C" bool dell_mt_report(Thena::Frame,const uint8_t *,unsigned,uint64_t);
+extern "C" void dell_mt_status(void);
 extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
 
 extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
@@ -85,7 +87,7 @@ static Bus<Mmio> bus;
 static Endpoint ep[Ports];
 static Translator decode[Ports];
 static unsigned maxDC, latest, samples, usable, published, reported[Ports], delivered[Ports], drops, health;
-static unsigned padMouse,padPrecision,padTwoTips,padScroll;
+static unsigned padMouse,padPrecision,padTwoTips,padScroll,precisionSelected;
 static uint64_t until;
 // One poller. The desktop monitor uses atomic loads of shared counters.
 // A reset acknowledgement is never a sample. No input contents are logged.
@@ -174,6 +176,7 @@ static void finishPadWindow() {
             __ATOMIC_RELEASE,__ATOMIC_RELAXED)) {}
 }
 static void padStatus() {
+    dell_mt_status();
     char text[224];
     const uint64_t peak=__atomic_load_n(&padPeakUs,__ATOMIC_ACQUIRE);
     const auto sum=__atomic_load_n(&padSumUs,__ATOMIC_ACQUIRE);
@@ -489,6 +492,7 @@ static bool startPort(Port p) {
         const bool selected=bus.selectPrecision(shape);
         // A missing feature or a clean rejection leaves mouse reports valid.
         ready=!bus.broken;
+        set(precisionSelected,unsigned(ready && selected));
         printf("Thena PTP feature=%u selected=%u bus_ok=%u irq=%x\n",
             unsigned(shape.hasInputMode),unsigned(selected),unsigned(ready),bus.last);
     }
@@ -532,6 +536,7 @@ static void hardware() {
 
 static void silence(unsigned i, Send send) {
     const uint8_t zero[sizeof(Output::bytes)]={};
+    if (send && i==Pad) (void)dell_mt_report(Invalid,nullptr,0,xhci_now_us());
     if (send) (void)send(i,zero,outputBytes(i));
     decode[i].invalidate();
 }
@@ -545,7 +550,10 @@ static void poll(Send send) {
         if (!bus.low(p,active)) break;
         InputStats &s=inputStats[i];
         inc(s.polls);
-        if (!active) continue;
+        if (!active) {
+            if (p==Pad && deliver) (void)dell_mt_report(NoEvent,nullptr,0,xhci_now_us());
+            continue;
+        }
         inc(s.low);
         uint8_t buf[inputMax]={};
         if (!bus.transfer(p,nullptr,0,buf,ep[i].size)) break;
@@ -560,6 +568,8 @@ static void poll(Send send) {
                 else ++s.other;
             }
         }
+        if (frame==NoEvent && p==Pad && deliver)
+            (void)dell_mt_report(NoEvent,nullptr,0,xhci_now_us());
         if (frame==Invalid || frame==ResetDone) {
             inc(drops);
             silence(i,deliver);
@@ -574,7 +584,8 @@ static void poll(Send send) {
                 if (out.bytes[5] || out.bytes[6]) inc(padScroll);
             }
             inc(reported[i]);
-            const bool engaged=activity(p,out);
+            const bool native=deliver && p==Pad && dell_mt_report(frame,buf,ep[i].size,xhci_now_us());
+            const bool engaged=activity(p,out) || (native && (buf[3]>>4));
             if (engaged) {
                 inc(s.active);
                 if (shortCheck && load(s.active)==1)
@@ -583,7 +594,7 @@ static void poll(Send send) {
             // "after" measures non-neutral reports submitted after the first
             // successful GOP copy. It cannot establish cursor movement.
             const bool visible=engaged && __atomic_load_n(&firstCopyUs,__ATOMIC_ACQUIRE);
-            if (deliver && !deliver(i,out.bytes,out.count)) {
+            if (deliver && !native && !deliver(i,out.bytes,out.count)) {
                 inc(refused[i]);
                 inc(drops);
                 silence(i,deliver);
@@ -683,6 +694,8 @@ extern "C" void dell_gop_copy(void) {
     __atomic_compare_exchange_n(&Thena::firstCopyUs,&expected,t,false,
                                 __ATOMIC_RELEASE,__ATOMIC_RELAXED);
 }
+extern "C" bool dell_precision_ready(void);
+extern "C" bool dell_precision_ready(void) { return Thena::load(Thena::precisionSelected)!=0; }
 extern "C" unsigned dell_input_mask(void);
 extern "C" unsigned dell_input_mask(void) { return Thena::shortCheck ? 0u : Thena::load(Thena::usable); }
 extern "C" void dell_input_pump(unsigned mask,Thena::Send send);

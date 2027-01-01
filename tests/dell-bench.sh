@@ -6,9 +6,24 @@ cd "$(dirname "$0")/.."
 root=$PWD
 src="$root/package/yoga-usb"
 work=$(mktemp -d "${TMPDIR:-/tmp}/thena-tests.XXXXXXXX")
-trap 'rm -f "$work"/ThenaWlanFixture.inc "$work"/ThenaFixture.inc "$work"/runner "$work"/unit; rmdir "$work"' EXIT
+trap 'rm -f "$work"/ThenaMTFixture.inc "$work"/ThenaWlanFixture.inc "$work"/ThenaFixture.inc "$work"/runner "$work"/unit; rmdir "$work"' EXIT
 compiler=${CXX:-c++}
 flags=(-std=c++17 -O1 -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -I"$src" -I"$work")
+# Exercise the actual worker's routing code without IORegistry or kernel IO.
+awk '
+    /^struct TouchStats / {copy=1;stats++}
+    /^enum Stack / {print;copy=0}
+    /^mt::Encoder encoder;/ {copy=1}
+    /^unsigned attachedStack/ {copy=0}
+    /^bool sendMT/ {copy=1;send++}
+    /^void attachBridge/ {copy=0}
+    /^extern "C" bool dell_mt_report.* \{$/ {copy=1;route++}
+    /^extern "C" void dell_mt_status/ {copy=0}
+    copy {print}
+    END {if (stats!=1 || send!=1 || route!=1) exit 1}
+' "$src/DellHid.cpp" > "$work/ThenaMTFixture.inc"
+"$compiler" "${flags[@]}" tests/dell-mt.cpp -o "$work/unit"
+"$work/unit"
 # Keep the production Wi-Fi reader. Replace only the IOKit includes.
 sed '/^#include <IOKit\//d' "$src/DellWifi.cpp" > "$work/ThenaWlanFixture.inc"
 "$compiler" "${flags[@]}" tests/dell-wlan.cpp -o "$work/unit"

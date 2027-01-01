@@ -23,7 +23,8 @@ done
 # observation about this class only. Drivers may use private class names.
 for cls in IOEthernetInterface IO80211Interface IO80211Controller IOUSBHostDevice \
            IOUSBHostInterface AppleUSBXHCI IOHIDDevice AppleMultitouchDevice \
-           AppleMultitouchDriver IOFramebuffer IOAccelerator IOGPU \
+           AppleMultitouchDriver AppleMultitouchTrackpadHIDEventDriver \
+           AppleMultitouchDeviceUserClient DellThenaHID IOFramebuffer IOAccelerator IOGPU \
            IOPMPowerSource IOAudioEngine IOBluetoothHCIController; do
     if nodes=$(ioreg -p IOService -r -c "$cls" -d 1 2>/dev/null); then
         count=$(printf '%s\n' "$nodes" | awk '/[+]\-o / {n++} END {print n+0}')

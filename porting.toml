@@ -138,6 +138,7 @@ procedure = [
     "Confirm console text renders through the GOP extent at the first boot."
 ]
 findings = [
+    "The display build records the MT2 wire format, routing and safety headers. The frame copier, panel timing and GPU addon stay unchanged.",
     "AUO0BA4 in Windows, 2560x1596 GOP. Snapshot 5908 recorded 9509 ready XR10 and zero display faults. The 350 large copies averaged 28.238 ms.",
     "Pair aligned dirty pixels in the existing tile. Preserve clean neighbours and fall back to word stores on alternating alignment. See docs/thena-desktop.md for the ordinary-RAM comparison.",
     "The submit queue now preserves the requested thermal interval without a second ceiling. The display fixture also checks four admissions per second at 250000 us. This does not change a current band or establish a hardware refresh rate.",
@@ -207,6 +208,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "The USB input worker offers validated ELAN frames to the MT2 service. The read-only PCIe4 observer leaves PCIe6a, the external root and the V2 layout alone.",
     "V2 resumed in 425 ms with 829502 allocations, matching the preboot count. Root reads 26472 with zero errors.",
     "Keep the working V2 mapping, layout and account data in place for desktop comparisons.",
     "The independent V2 Windows allocator passed simulated fragmented placement, insufficient-space, password-mismatch, cleanup and reuse tests. Read-only preflight found the original V1 at LCN 262144 with 797294 slots and the journal with 119031 records. The root read interval policy was moved into DellSafety.h with its existing values.",
@@ -395,7 +397,7 @@ evidence = [
 id = "input"
 status = "host-verified"
 components = []
-paths = ["package/yoga-usb/DellSafety.h", "package/yoga-usb/DellInput.h", "package/yoga-usb/DellGeni.h", "package/yoga-usb/DellBench.cpp", "package/yoga-usb/DellHid.cpp", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "tests/dell-*"]
+paths = ["package/yoga-usb/DellMultitouch.h", "package/yoga-usb/DellMtReport.h", "package/yoga-usb/DellSafety.h", "package/yoga-usb/DellInput.h", "package/yoga-usb/DellGeni.h", "package/yoga-usb/DellBench.cpp", "package/yoga-usb/DellHid.cpp", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "tests/dell-*"]
 inputs = [
     "HID-over-I2C keyboard at i2c0 0x5 (descriptor register 0x20) and touchpad at i2c0 0x2c (descriptor register 0x20); touchscreen on ACPI TSC1 with a firmware-selected address."
 ]
@@ -406,6 +408,7 @@ procedure = [
     "Check Thena PTP and padmode after boot. Test slow and rapid one-finger motion, physical click and drag, and vertical and horizontal two-finger scrolling. Record actual pointer response separately from padtime."
 ]
 findings = [
+    "Peer integration V1. Windows HidP setters on scratch reports confirmed five ELAN collections with tip bit 1 and confidence bit 0. The 26C5035r Trackpad HID Bridge - MT personality matches 05ac:0002 usage 01/02. Host replay covers contact turnover, palm state, handoff, button release and fallback. Hardware gestures pending.",
     "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021.",
     "Precision mode selected. Keep physical scaling and measure actual two-finger movement on the next desktop run.",
     "Snapshot 4296 on c93e778 recorded 5323 pad reports, 5296 active and accepted, no refusals. Unlimited runs incorrectly discarded positive padtime intervals. Windows HidP report 0x54 spans 3528 by 2431 counts across 114.40 by 79.40 mm. Mode selection and scroll response on the new driver await a device test.",
@@ -434,7 +437,7 @@ limits = [
     "Precision capture does not prove native gestures. Do not assume the touchscreen address of another sample."
 ]
 next_action = [
-    "Retain Dell transport. Check the 26C5035r multitouch consumer, contact reports and mouse fallback."
+    "On the new candidate check Thena MT stack, features, native and fallback, then test tap, drag, pinch and swipe separately."
 ]
 evidence = [
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021." },
@@ -472,12 +475,13 @@ inputs = [
     "Thena x1-dell-thena.dtsi and hamoa.dtsi, Windows PCI subsystem and ACPI _DSM, Linux ath12k and UniXNU Ath12kWifi platform ABI. See docs/thena-desktop.md for revisions."
 ]
 configuration = [
-    "Keep the existing TimeSync en0 placeholder. Observe only GCC and TLMM after the thermal monitor starts. No wireless firmware is distributed or loaded."
+    "Keep the TimeSync en0 placeholder. After checking GCC and TLMM, inspect PCIe4 through read-only mappings when power and routing permit. No wireless firmware is distributed or loaded."
 ]
 procedure = [
-    "Read both Thena WLAN rows. Validate the PCIe4 supply, reset and clock handoff before implementing PCI, MSI and SMMU support. Collect MHI and QMI evidence before selecting calibration data."
+    "Inspect Thena WLAN fabric, parf, rp, atu, ep and either enumerated or stop. Record COMMAND and AER before evaluating the peer BME repair. Collect MHI and QMI evidence before selecting calibration data."
 ]
 findings = [
+    "Read-only PCIe4 enumeration follows PARF, DBI, outbound iATU and the WCN7850 configuration page. Host tests cover power loss, invalid translation, link changes, malformed capabilities and MMIO failures. No radio or configuration writes.",
     "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable.",
     "Read only Thena GPIOs and PCIe4 GCC status. The offline checker requires PCI subsystem, observed variant and valid QMI values for an exact board key.",
     "The Linux firmware index has this subsystem with no variant, DE01 and DE02. Board 255 may be a default if board_info_valid is clear. Require both QMI validity fields."
@@ -544,6 +548,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "No safety threshold changed. Hardware state gates PCIe4 reads. The observer does not change GPIO, EC, vote registers or domain controls.",
     "Peak 64.2 C. STMP and RFAN each completed 1739 times without transfer errors.",
     "Retain the existing thermal controls while recording CPU activity. EC sends alone cannot establish RPM.",
     "DellSafety.h now records the inherited TSENS, EC and bus guards with units and associated polling intervals. Existing 80 C sustained and 85 C emergency thresholds are unchanged. These are software policy values, not hardware measurements.",
@@ -630,6 +635,7 @@ procedure = [
     "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "The optional macOS sampler counts the Dell HID service and multitouch clients. USB snapshots include aggregate routing and PCIe4 state.",
     "Both snapshot CRCs passed. Snapshot 5908 retained 981035 bytes, panic flag zero, final timestamp about 1775 s.",
     "Retain long-session trail records using format widths, chronology and validated fields. Record cluster and radio handoff diagnostics without raw device identifiers.",
     "The f5d4fed snapshot path captures AKS selector status and aggregate counts without recording credentials. The obsolete 15 minute GUI notice was removed. Thena padmode counts mouse, precision, two-tip and scroll frames separately. Thena padtime accepts nonzero intervals on unlimited runs and uses 64-bit durations.",
@@ -706,6 +712,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "The optional service inventory includes Apple multitouch and its user client. The boot package retains the current USB-C layout, firmware selection and GPU addon.",
     "The MM1 build ran on the external device. The owner confirmed desktop and applications.",
     "Include DellWifi.cpp in the USB-C source set. Keep firmware and the offline board catalog out of the kernel.",
     "scripts/build-yoga-usb-storage.py wires YogaDataStore (16 GiB in-place page store + active-checkpoint split-container APFS Data role 0x0040 -> 0x0000 healer) into NativeRamBlock while yoga-macos-startup.patch publishes IORegistry Role=Data / RoleValue=0x0040 after early boot.",

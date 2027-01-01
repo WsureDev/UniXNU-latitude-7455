@@ -15,8 +15,46 @@ hamoa SoC、同一颗 GPU，Stage 1 基线完整继承自已实机验证的 ccmd
 
 The owner reached the macOS 27.3 desktop on e5ab065 and ran applications on
 9dbfefa. Snapshot 5908 confirms V2 replay, per-cluster AMU telemetry and
-read-only PCIe4 power observations. Wi-Fi remains unavailable. The ELAN pad
-sends precision contacts to the driver, which still publishes a mouse.
+read-only PCIe4 power observations. On that build the ELAN pad appeared as a
+mouse and Wi-Fi remained unavailable.
+
+### Peer integration V1 · hardware test pending
+
+This candidate keeps the USB-C root, V2 data layout and GPU plugin. It adds
+an Apple multitouch bridge and read-only PCIe4 enumeration. It does not
+enable radio DMA, load WLAN firmware or change Windows boot settings.
+
+| Test on this Latitude | Evidence to collect |
+|---|---|
+| Boot from the existing USB-C system and sign in | Compare desktop, keyboard, pointer and existing files with 9dbfefa. Keep the previous EFI entry available for recovery. |
+| Move, lift, then touch again | In `Thena MT`, `start=1` means the second HID service started. `stack` is a hex mask of interface (1), Apple driver (2), multitouch device (4) and user client (8). `stack=f` and increasing `native` indicate delivery to this stack. |
+| Test tap-to-click, pinch and three-finger swipe | Check System Settings → Trackpad and enable tap-to-click if desired. The 26C5035r matching personality defaults to clicking off. Check each gesture separately. Verify a physical click, drag and release work exactly once. |
+| Inspect `Thena WLAN` | Record `rp`, `ep`, `enumerated` or the exact `stop` stage and reason. Preserve the COMMAND, AER and link results from the same boot. The TimeSync en0 interface cannot establish wireless connectivity. |
+
+The bridge uses the existing Dell I²C path and the [Snapintosh MT2 report
+format](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/e1ce8a02346cedc916cbd1c2065c2161aee63696/tools/stage1-kc/native-input/hid-mt2.c).
+A [second Latitude](https://github.com/ZoroHasaky/Hackintosh-Latitude-7455/blob/fbfb094727e9fe19046eb482011dca9666096eaf/docs/zh-CN/dell-7455.md)
+reported the same ELAN device. Windows HID parser checks on this unit
+confirmed five parallel slots with confidence in bit 0 and tip in bit 1.
+The driver selects one owner per gesture. It uses the original mouse when
+the MT client is absent and recovers on failed submission. `fallback`
+counts mouse-routed PTP frames, `tails` counts completion frames, and
+`peak` counts simultaneous tips. The previous `padmode scroll` value
+counts wheel translations before routing. Neither counter demonstrates a
+gesture in an application. The tests and USB log contain no contact positions.
+
+The Wi-Fi observer checks the controller and PHY state before PARF, then
+the [address translation and aliasing rules](https://lists.openwall.net/linux-kernel/2024/08/14/1591)
+before root configuration reads. It checks bus routing, power, link and
+the outbound CFG0 window before accessing the WCN7850 configuration page.
+A failed prerequisite stops only that observation. Power loss during a
+read remains a hardware risk. No BAR access or PCI configuration writes
+are issued. Compare the results with the [other Latitude BME investigation](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/237)
+before considering any configuration change.
+
+Run `bash tests/dell-bench.sh` on a build host for simulated MT2 and
+PCIe4 tests. On the Latitude, `sh tools/sample-thena-macos.sh` optionally
+reports service counts without collecting input data or network names.
 
 [整机功能图谱和采样指南 · 20 个模块，112 项核对](docs/thena-yoga-map.md) ·
 [First desktop and copy benchmarks](docs/thena-desktop.md) ·

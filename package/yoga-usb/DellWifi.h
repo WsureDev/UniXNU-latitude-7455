@@ -2,10 +2,9 @@
 #pragma once
 #include <stdint.h>
 
-// X1E80100 Dell Thena WCN7850 handoff. All samples are passive. Only the
-// TLMM and GCC addresses below are eligible. A disabled PCIe fabric can
-// hang even on a read, so this interface exposes no DBI, iATU, BAR or PHY
-// access. In particular nothing here touches the NVMe controller on PCIe6a.
+// X1E80100 Dell Thena WCN7850 handoff. The first pass only samples TLMM
+// and GCC. The PCIe4 observer checks those samples before any access to
+// the controller. A stopped bus can hang even a guarded MMIO read.
 // Linux references and the tested PCI identity are in docs/thena-desktop.md.
 namespace ThenaWifi {
 constexpr uint32_t tlmmBase=0x0f100000, gccBase=0x00100000; // hamoa.dtsi
@@ -31,10 +30,20 @@ constexpr Branch clocks[ClockCount]={
 };
 static_assert(ClockCount<=32,"branch bitmap");
 constexpr uint32_t clockOff=1u<<31; // clk-branch.h CBCR_CLK_OFF
+// gcc-x1e80100.c GCC_PCIE_4_BCR, reset.c qcom_reset_assert().
+constexpr uint32_t resetOffset=0x6b000, resetAsserted=1u<<0;
+// gcc-x1e80100.c declares hwcg_bit=1 only on these branches. In
+// clk-branch.c clk_branch2_check_halt(), FSM_STATUS_ON (2 in [30:28])
+// also indicates an active NoC clock even when CLK_OFF is sampled high.
+constexpr uint32_t hwcgBranches=(1u<<Slave)|(1u<<Master)|(1u<<Config)|
+                                (1u<<NorthSf)|(1u<<NorthAhb);
+constexpr uint32_t hwcgBit=1u<<1, nocFsmMask=7u<<28, nocFsmOn=2u<<28;
 struct Sample {
     const char *pin[PinCount];
     const char *domain[DomainCount];
     uint32_t cbcrValid,off,voteValid,voted;
+    uint32_t drivenHigh,domainUp,hwcg,fsmOn,northSf,reset;
+    bool resetValid;
 };
 inline const char *pinState(unsigned index,uint32_t ctrl,uint32_t level) {
     // 10 mux functions starting at bit 2, output enable at bit 9. Read
@@ -58,27 +67,38 @@ template<class Reader> Sample observe(Reader &io) {
     for(unsigned i=0;i<PinCount;++i) {
         uint32_t ctl,level;
         const auto addr=tlmmBase+pins[i]*pinStride;
-        s.pin[i]=(io.read(addr,ctl) && io.read(addr+4,level))
-                  ? pinState(i,ctl,level) : "unknown";
+        s.pin[i]="unknown";
+        if(io.read(addr,ctl) && io.read(addr+4,level) && ctl!=~0u && level!=~0u) {
+            s.pin[i]=pinState(i,ctl,level);
+            if(!((ctl>>2)&0xf) && (ctl&(1u<<9)) && (level&2))s.drivenHigh|=1u<<i;
+        }
     }
     for(unsigned i=0;i<DomainCount;++i) {
         uint32_t v;
-        s.domain[i]=io.read(gccBase+domainOffsets[i]+cfgDelta,v) ? domainState(v) : "unknown";
+        s.domain[i]="unknown";
+        if(io.read(gccBase+domainOffsets[i]+cfgDelta,v) && v!=~0u) {
+            s.domain[i]=domainState(v);
+            if((v&(powerUp|powerDown))==powerUp)s.domainUp|=1u<<i;
+        }
     }
+    s.resetValid=io.read(gccBase+resetOffset,s.reset) && s.reset!=~0u;
     // Keep raw CLK_OFF observations separate from votes. Several branches
     // use BRANCH_HALT_SKIP or hardware gating. No link inference is valid.
     for(unsigned i=0;i<ClockCount;++i) {
         uint32_t v;
-        if(io.read(gccBase+clocks[i].cbcr,v)) {
+        if(io.read(gccBase+clocks[i].cbcr,v) && v!=~0u) {
             s.cbcrValid|=1u<<i;
             if(v&clockOff)s.off|=1u<<i;
+            if((hwcgBranches&(1u<<i)) && (v&hwcgBit))s.hwcg|=1u<<i;
+            if((v&nocFsmMask)==nocFsmOn)s.fsmOn|=1u<<i;
+            if(i==NorthSf)s.northSf=v;
         }
     }
     // Snapshot a shared vote register once for all of its branches.
     for(unsigned i=0;i<ClockCount;++i) {
         if(i && clocks[i].vote==clocks[i-1].vote)continue;
         uint32_t v;
-        if(!io.read(gccBase+clocks[i].vote,v))continue;
+        if(!io.read(gccBase+clocks[i].vote,v) || v==~0u)continue;
         for(unsigned j=i;j<ClockCount && clocks[j].vote==clocks[i].vote;++j) {
             s.voteValid|=1u<<j;
             if(v&(1u<<clocks[j].bit))s.voted|=1u<<j;
