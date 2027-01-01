@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as temp:
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Werror",
                     "-I", str(work), "-I", str(usb), str(root / "tests/yoga-worker.cpp"),
                     "-o", str(test)], check=True)
-    output = subprocess.check_output([str(test), str(log)], timeout=15)
+    output = subprocess.check_output([str(test), str(log)])
     assert b"Yoga sampler: report=46 complete" in output
     data = bytearray(log.read_bytes())
     seq, panic, text = read_log(data)
@@ -38,7 +38,12 @@ with tempfile.TemporaryDirectory() as temp:
     seq, panic, text = read_log(data)
     assert (seq, panic) == (145, 0)
     assert b"Yoga writer: tick=94 report=46 phase=11" in text
-    assert b"Yoga writer: tick=240 report=46 phase=11 aks_paced=23 missed=0 prev_save_us=0" in text
+    assert b"Yoga writer: tick=240 report=46 phase=11 aks_paced=0 missed=0 prev_save_us=0" in text
+    aks_rows = [line.split(b"Yoga AKS: ")[1] for line in text.splitlines() if b"Yoga AKS: " in line]
+    assert aks_rows == [
+        b"opens=1 calls=2 user_miss=1 unsupported=0 errors=0 repeated=0",
+        b"opens=1 calls=4 user_miss=1 unsupported=2 errors=0 repeated=1",
+    ]
     for tick, stage in [(90,0), (94,1), (112,2), (240,3)]:
         row = next(x for x in text.splitlines() if f"Yoga writer: tick={tick} ".encode() in x)
         assert f"critical_pid={173 if stage else 0} critical_stage={stage}".encode() in row

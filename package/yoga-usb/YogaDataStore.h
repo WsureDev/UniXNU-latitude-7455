@@ -1,36 +1,44 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Dedicated, contiguous 16 GiB exFAT file (blocks 0 and totalBlocks-1 are
-// immutable YOGADST1 anchors). Overwrites update mapped 4 KiB slots in place
-// so repeated APFS metadata/journal writes never consume additional space.
-// On first boot (blank block 1), commits a lossless one-time migration from
-// the read-only YOGACOW1 Setup journal before writing the YOGASUP1 superblock.
-bool yogaStoreOpen(bool &enabled);
+#include "DellStoreLayout.h"
+
+// V1 supports a one-time migration from the read-only YOGACOW1 journal to a
+// 16 GiB file. V2 is independently seeded offline and must never import V1
+// or the journal. Its usable capacity follows the two verified anchors.
+// Both formats update mapped 4 KiB pages in place.
+bool yogaStoreOpen(bool &enabled, uint32_t &seededPages);
 bool yogaStoreIO(bool write, uint32_t block, uint8_t *data, uint32_t count);
 bool yogaStoreSync();
 bool yogaRootsReady();
 
 struct YogaDataStore {
-    static constexpr uint32_t kPageBytes = 4096;
+    static constexpr uint32_t kPageBytes = DellStoreLayout::kPageBytes;
     static constexpr uint32_t kBatchPages = 16; // 64 KiB, matches YOGA_USB_READ_BYTES
     static constexpr uint32_t kStageBytes = (kBatchPages + 2) * kPageBytes;
-    static constexpr uint32_t kEntriesPerDirBlock = kPageBytes / sizeof(uint32_t); // 1024
-    static constexpr uint32_t kDirValidBit = 0x80000000u;
+    static constexpr uint32_t kEntriesPerDirBlock = DellStoreLayout::kEntriesPerPage;
+    static constexpr uint32_t kDirValidBit = DellStoreLayout::kDirValidBit;
     static constexpr uint32_t kMapChunkShift = 18; // 262,144 uint32_t = 1 MiB per 1 GiB virtual span
     static constexpr uint32_t kMapChunkEntries = 1u << kMapChunkShift;
     static constexpr uint32_t kMaxMapChunks = 512; // Up to 512 GiB virtual disk
     static constexpr uint32_t kDirChunkBlocks = 256; // 1 MiB per directory chunk
-    static constexpr uint32_t kMaxDirChunks = 32;
+    // The directory pointer table must cover any contiguous store on this
+    // partition. Allocate chunks only for the actual directory at open.
+    static constexpr uint32_t kMaxDirChunks =
+        (DellStoreLayout::directoryPages((DellStoreLayout::kDataEndLba - DellStoreLayout::kAfterLogLba) /
+                                         DellStoreLayout::kSectorsPerPage) +
+         kDirChunkBlocks - 1) / kDirChunkBlocks;
     static constexpr uint32_t kCacheWays = 4;
     static constexpr uint32_t kCacheSlabPages = 256; // 1 MiB per cache slab
     static constexpr uint32_t kMaxCacheSlabs = 512;
 
-    static constexpr uint32_t kDefaultTotalBlocks = 4194304; // 16 GiB
-    static constexpr uint32_t kDefaultDirStart = 2;
-    static constexpr uint32_t kDefaultDirBlocks = 4092;
-    static constexpr uint32_t kDefaultDataStart = 4094;
-    static constexpr uint32_t kDefaultMaxSlots = 4190208; // 4092 * 1024
+    static constexpr uint32_t kDefaultTotalBlocks = DellStoreLayout::kStoreV1Blocks;
+    static constexpr uint32_t kDefaultDirStart = DellStoreLayout::kDirStart;
+    // V1 uses complete directory pages, with one spare page before its tail anchor.
+    static constexpr uint32_t kDefaultDirBlocks =
+        (kDefaultTotalBlocks - DellStoreLayout::kFixedPages) / (kEntriesPerDirBlock + 1);
+    static constexpr uint32_t kDefaultDataStart = kDefaultDirStart + kDefaultDirBlocks;
+    static constexpr uint32_t kDefaultMaxSlots = kDefaultDirBlocks * kEntriesPerDirBlock;
     static_assert(kDefaultDirStart + kDefaultDirBlocks == kDefaultDataStart, "directory layout");
     static_assert(kDefaultMaxSlots == kDefaultDirBlocks * kEntriesPerDirBlock, "slot directory alignment");
     static_assert(kDefaultDataStart + kDefaultMaxSlots + 1 == kDefaultTotalBlocks - 1, "16 GiB store layout");
@@ -93,6 +101,7 @@ struct YogaDataStore {
     uint32_t importedBlocks = 0;
     uint32_t bootReads = 0;
     bool storeEnabled = false;
+    bool seededStore = false;
     bool migratedThisBoot = false;
     bool failed = false;
 
@@ -177,10 +186,14 @@ struct YogaDataStore {
     bool durable() const { return storeEnabled; }
 
     bool validGeometry() const {
-        return dirStart >= 2 && dirBlocks > 0 && dirBlocks <= kMaxDirChunks * kDirChunkBlocks &&
-               maxSlots == dirBlocks * kEntriesPerDirBlock &&
+        return dirStart == kDefaultDirStart && dirBlocks > 0 && dirBlocks <= kMaxDirChunks * kDirChunkBlocks &&
+               maxSlots && maxSlots <= dirBlocks * kEntriesPerDirBlock &&
                dataStart == dirStart + dirBlocks &&
-               totalBlocks > dataStart + maxSlots + 1 &&
+               (seededStore ? (dirBlocks == DellStoreLayout::directoryPages(totalBlocks) &&
+                               totalBlocks == dataStart + maxSlots + 1 &&
+                               totalBlocks % DellStoreLayout::kPagesPerCluster == 0)
+                            : (maxSlots == dirBlocks * kEntriesPerDirBlock &&
+                               totalBlocks > dataStart + maxSlots + 1)) &&
                cacheSets <= (kMaxCacheSlabs * kCacheSlabPages) / kCacheWays &&
                (cacheSets == 0 || (cacheSets & (cacheSets - 1)) == 0);
     }
@@ -455,7 +468,9 @@ struct YogaDataStore {
         Superblock sb = {};
         memcpy(&sb, scratch, sizeof(sb));
         const uint32_t expectedCrc = crc32(scratch, sizeof(Superblock) - sizeof(uint32_t));
-        if (memcmp(sb.magic, "YOGASUP1", 8) || sb.version != 1 || sb.reserved != 0 ||
+        if (memcmp(sb.magic, seededStore ? "YOGASUP2" : "YOGASUP1", sizeof(sb.magic)) ||
+            sb.version != (seededStore ? 2u : 1u) || sb.reserved != 0 ||
+            (seededStore && (sb.importedRecords || sb.importedBlocks || !sb.initialSlots)) ||
             sb.crc32 != expectedCrc || memcmp(sb.seed, seedId, 32) ||
             sb.totalBlocks != totalBlocks || sb.dirStart != dirStart ||
             sb.dirBlocks != dirBlocks || sb.dataStart != dataStart ||
@@ -465,6 +480,10 @@ struct YogaDataStore {
         importedBlocks = sb.importedBlocks;
         initialSlots = sb.initialSlots;
         if (!rwDirectoryRange(false, 0, dirBlocks)) return false;
+        // V2 has a partial final directory page. Nonzero padding would name
+        // storage beyond the last valid slot, possibly the immutable anchor.
+        for (uint32_t i = maxSlots; i < dirBlocks * kEntriesPerDirBlock; ++i)
+            if (getDir(i)) return false;
 
         uint32_t firstZero = maxSlots;
         for (uint32_t idx = 0; idx < maxSlots; ++idx) {
@@ -508,7 +527,8 @@ struct YogaDataStore {
         migratedThisBoot = false;
         failed = false;
         allocatedSlots = initialSlots = importedRecords = importedBlocks = bootReads = 0;
-        if (!yogaStoreOpen(storeEnabled)) {
+        uint32_t seededPages = 0;
+        if (!yogaStoreOpen(storeEnabled, seededPages)) {
             printf("Yoga Data: mode=persistent replay_ms=0 records=0 blocks=0 reads=0 prefetch=0 rc=err\n");
             dellDataStatus(3u, 1u);
             return false;
@@ -523,6 +543,15 @@ struct YogaDataStore {
             return true;
         }
 
+        seededStore = seededPages != 0;
+        if (seededStore) {
+            totalBlocks = seededPages;
+            dirStart = kDefaultDirStart;
+            dirBlocks = DellStoreLayout::directoryPages(totalBlocks);
+            dataStart = dirStart + dirBlocks;
+            maxSlots = totalBlocks - dataStart - 1u;
+            printf("Yoga Store: seeded v2 pages=%u dir=%u slots=%u\n", totalBlocks, dirBlocks, maxSlots);
+        }
         const uint64_t start = xhci_now_us();
         bool ok = allocMetadata(disk.bytes);
         uint8_t *scratch = ok ? (ioStage + static_cast<size_t>(kBatchPages) * kPageBytes) : nullptr;
@@ -531,7 +560,8 @@ struct YogaDataStore {
             ok = yogaStoreIO(false, 1, scratch, 1);
         }
         if (ok) {
-            if (isBlankBlock(scratch)) ok = migrateFromJournal(disk, cow, legacy, seedId, scratch);
+            if (isBlankBlock(scratch))
+                ok = !seededStore && migrateFromJournal(disk, cow, legacy, seedId, scratch);
             else ok = resumeExisting(seedId, scratch);
         }
         if (ok) {
@@ -988,6 +1018,14 @@ struct YogaDataStore {
         virtualPages = 0;
         allocatedSlots = initialSlots = importedRecords = importedBlocks = bootReads = 0;
         cacheHits = cacheMisses = 0;
+        if (seededStore) {
+            totalBlocks = kDefaultTotalBlocks;
+            dirStart = kDefaultDirStart;
+            dirBlocks = kDefaultDirBlocks;
+            dataStart = kDefaultDataStart;
+            maxSlots = kDefaultMaxSlots;
+            seededStore = false;
+        }
         storeEnabled = migratedThisBoot = failed = false;
     }
 };

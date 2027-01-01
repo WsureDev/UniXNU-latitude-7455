@@ -12,32 +12,31 @@ using namespace Thena;
 
 static void gateTests() {
     using G=YogaDataGate;
-    for (uint64_t ms : {0u,54835u,98361u,180000u,599999u,600000u,660000u}) {
-        G g={};
-        assert(g.poll(77,77)==G::WAITING);
-        auto s=g.finish(77,77+ms*1000,true,true,true,2);
-        assert(s==(ms<600000?G::READY_PERSISTENT:G::TIMED_OUT));
-        assert(g.finish(77,555555555,true,false,false,1)==s);
-        assert(!g.complete());
-        if (G::ready(s)) { g.published(); assert(g.complete()); }
-    }
+    G pending={};
+    assert(pending.poll()==G::WAITING && !pending.complete());
+    assert(pending.finish(true,true,true,2)==G::READY_PERSISTENT);
+    assert(pending.finish(false,false,false,0)==G::READY_PERSISTENT);
+    assert(pending.poll()==G::READY_PERSISTENT && !pending.complete());
+    pending.published();
+    assert(pending.complete());
     for (unsigned mask=0;mask<32;mask++) {
         G g={};
         const bool service=mask&1,lba=mask&2,id=mask&4;
         const unsigned mode=mask>>3;
-        const auto s=g.finish(1,1,service,lba,id,mode);
+        const auto s=g.finish(service,lba,id,mode);
         assert(s==(mask==23 ? G::READY_PERSISTENT : mask==9 ? G::READY_VOLATILE : G::FAILED));
     }
     for (unsigned mask=0;mask<64;mask++) {
         G g={};
         const bool service=mask&1,lba=mask&2,id=mask&4;
         const unsigned mode=mask>>3;
-        const auto s=g.finish(1,1,service,lba,id,mode,true);
+        const auto s=g.finish(service,lba,id,mode,true);
         assert(s==(mask==((4u<<3)|7u) ? G::READY_PERSISTENT : G::FAILED));
     }
     G g={};
-    assert(g.poll(8,600000008)==G::TIMED_OUT);
-    assert(g.finish(8,10,true,true,true,2)==G::TIMED_OUT);
+    assert(g.finish(false,true,true,2)==G::FAILED);
+    assert(g.finish(true,true,true,2)==G::FAILED);
+    assert(g.poll()==G::FAILED && !g.complete());
     static_assert(Thermal::windowUs==5000 && Thermal::maxRounds==3);
     static_assert(limitDC==800 && emergencyDC==850);
     for (unsigned t : {650u,799u,800u,850u}) {

@@ -11,12 +11,11 @@
 #include <libkern/c++/OSString.h>
 #include <sys/proc.h>
 #include "YogaKeySession.h"
+#include "YogaKeyTrace.h"
 
-extern "C" uint64_t xhci_now_us(void);
+YogaKeyTrace yogaKeyTrace;
 
 namespace {
-YogaOpenPacer pacer;
-unsigned paced;
 
 size_t platformIdentity(uint8_t *out, size_t capacity) {
     IOPlatformExpert *platform = IOService::getPlatform();
@@ -80,11 +79,6 @@ IOReturn writeStructOutput(IOExternalMethodArguments *a, const uint8_t *data, si
     a->structureOutputSize = static_cast<uint32_t>(n);
     return kIOReturnSuccess;
 }
-}
-
-extern "C" unsigned yoga_paced_opens(void);
-extern "C" unsigned yoga_paced_opens(void) {
-    return __atomic_load_n(&paced, __ATOMIC_RELAXED);
 }
 
 class AppleKeyStoreUserClient final : public IOUserClient {
@@ -214,12 +208,14 @@ public:
             a->structureOutputSize = 0;
             break;
         }
-        static unsigned reports, fvReports;
-        if (__atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 24 ||
-            (selector == YogaKeySession::kSelFileVault &&
-             __atomic_fetch_add(&fvReports, 1u, __ATOMIC_RELAXED) < 8))
-            IOLog("Yoga AKS: pid=%d selector=%u in=%u out=%u result=%x\n",
-                  (int)proc_selfpid(), selector, inCount, outCount, (unsigned)rc);
+        const auto outcome = rc == kIOReturnSuccess ? YogaKeyTrace::Success :
+            rc == kIOReturnNotFound ? YogaKeyTrace::MissingUserBag :
+            (rc == kIOReturnUnsupported || rc == kIOReturnUnsupportedMode) ?
+                YogaKeyTrace::Unsupported : YogaKeyTrace::Error;
+        const uint32_t pid = static_cast<uint32_t>(proc_selfpid());
+        if (yogaKeyTrace.observe(outcome, {pid, selector, inCount, outCount, static_cast<uint32_t>(rc)}))
+            IOLog("Yoga AKS: pid=%u selector=%u in=%u out=%u result=%x\n",
+                  pid, selector, inCount, outCount, (unsigned)rc);
         return rc;
     }
 };
@@ -231,14 +227,6 @@ class AppleKeyStore final : public IOService {
         if (!out) return kIOReturnBadArgument;
         *out = nullptr;
         if (!task || isInactive()) return kIOReturnNotReady;
-        // This is the synchronous open path, before allocation/attach.
-        // Yield on retry storms. Every attempt still reaches the normal
-        // IOKit checks and returns its own error, including MACF denials.
-        if (pacer.burst((uint32_t)proc_selfpid(), xhci_now_us())) {
-            __atomic_fetch_add(&paced, 1u, __ATOMIC_RELAXED);
-            IOSleep(100);
-            if (isInactive()) return kIOReturnNotReady;
-        }
         auto *client = OSTypeAlloc(AppleKeyStoreUserClient);
         if (!client) return kIOReturnNoMemory;
         bool linked = client->initWithTask(task, security, type, props) && client->attach(this);
@@ -247,10 +235,7 @@ class AppleKeyStore final : public IOService {
             client->release();
             return kIOReturnError;
         }
-        static unsigned opens;
-        if (__atomic_fetch_add(&opens, 1u, __ATOMIC_RELAXED) < 8)
-            IOLog("Yoga AKS: open pid=%d type=%u sw-dev=1 hw-sep=0\n",
-                  (int)proc_selfpid(), (unsigned)type);
+        yogaKeyTrace.opened();
         *out = client;
         return kIOReturnSuccess;
     }
@@ -267,6 +252,7 @@ public:
             IOService::stop(provider);
             return false;
         }
+        IOLog("Yoga AKS: sw-dev=1 hw-sep=0\n");
         registerService();
         return true;
     }

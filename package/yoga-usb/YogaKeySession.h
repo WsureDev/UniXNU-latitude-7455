@@ -50,11 +50,16 @@ struct YogaKeySession {
     static constexpr size_t kTagBytes = 8;
     static constexpr size_t kMaxKeyBytes = 256;
 
-    // Per-user macOS session keybags use negative uid handles (< -3; -3 is
-    // device_keybag_handle, 0 is system). Return NotFound so LocalAuthentication
-    // verifies macOS user passwords through OpenDirectory.
+    // UniXNU/AppleKeyStoreState 25b0619, NativeKeyStoreEvents::isPerUserBag.
+    // The ABI passes a signed 32-bit handle in a 64-bit IOKit scalar. macOS
+    // also uses a negative handle for the *system* keychain (dasd).
+    static constexpr int32_t kDeviceKeybagHandle = -3;
+    static constexpr int32_t kSystemKeychainHandle = -6;
     static bool isPerUserHandle(uint32_t in, uint64_t handle) {
-        return in == 1 && static_cast<int32_t>(handle) < -3;
+        const uint32_t low = static_cast<uint32_t>(handle);
+        int32_t bag;
+        __builtin_memcpy(&bag, &low, sizeof bag);
+        return in == 1 && bag < kDeviceKeybagHandle && bag != kSystemKeychainHandle;
     }
 
     bool connected = false;
@@ -297,25 +302,5 @@ struct YogaKeySession {
             for (size_t i = 0; i < il; ++i) put(c[i]);
         }
         return ok ? pos : 0;
-    }
-};
-
-// Best-effort pacing of repeated opens from one caller. A collision can
-// only reset a burst. No task references, sleeping locks or cached verdicts.
-struct YogaOpenPacer {
-    uint64_t slots[32] = {};
-    bool burst(uint32_t pid, uint64_t us) {
-        if (!pid) return false;
-        uint64_t *slot = slots + pid % 32;
-        // Full pid, low 28 bits of a one-second epoch, saturating count.
-        const uint64_t key = (uint64_t(pid) << 32) | (((us / 1000000) & 0xfffffff) << 4);
-        uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
-        for (unsigned i = 0; i < 4; ++i) {
-            const unsigned n = (old >> 4) == (key >> 4) ? old & 15 : 0;
-            const uint64_t next = key | (n == 15 ? 15 : n + 1);
-            if (__atomic_compare_exchange_n(slot, &old, next, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-                return n >= 8;
-        }
-        return false;
     }
 };

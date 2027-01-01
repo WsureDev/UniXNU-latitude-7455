@@ -2,7 +2,8 @@
 // Host-only test. The wrapper substitutes a clock and masks the ARM-only IRQ hook.
 #include "yoga-worker-mock.h"
 #include "transport.cpp"
-extern "C" unsigned yoga_paced_opens(void) { return 23; }
+#include "YogaKeyTrace.h"
+YogaKeyTrace yogaKeyTrace;
 #include "YogaBootLog.cpp"
 // This harness emulates storage only. Sensors and GENI run in dell-thena.cpp.
 extern "C" uint64_t dell_bench_origin(void) {return 0;}
@@ -36,12 +37,47 @@ static uint8_t media[kFileBlocks * 4096], dma[kChunkBytes];
 static unsigned ticks, syncs, sampled;
 static bool fail;
 void unlockDMA() { releaseBus(); }
-bool PE_parse_boot_argn(const char *, void *, unsigned) { return false; }
-bool PE_parse_boot_arg_str(const char *, char *, unsigned) { return false; }
+// The real transport sees only the requested anchor pages during this test.
+// Reject all unexpected LBAs instead of allocating a mock image of the drive.
+static const char *v1Arg, *v2Arg;
+static constexpr uint32_t testStoreLba = Layout::kAfterJournalLba;
+static constexpr uint32_t testStorePages = Layout::kPagesPerCluster;
+static constexpr uint32_t testCluster = (testStoreLba - Layout::kHeapLba) / Layout::kSectorsPerCluster;
+static uint32_t corruptLba, corruptByte, anchorReads;
+bool PE_parse_boot_argn(const char *name, void *p, unsigned n) {
+    if ((!v1Arg && !v2Arg) || strcmp(name, "yoga-data-lba")) return false;
+    const uint64_t lba = Layout::kJournalLba;
+    assert(n == sizeof(lba));
+    memcpy(p, &lba, n);
+    return true;
+}
+bool PE_parse_boot_arg_str(const char *name, char *p, unsigned n) {
+    if (!v1Arg && !v2Arg) return false;
+    const char *value = !strcmp(name, "ydc") ? v1Arg : !strcmp(name, "yd2") ? v2Arg :
+                        !strcmp(name, "yoga-data-id") ? "00000000000000000000000000000000" :
+                        !strcmp(name, "yoga-data-lba") ? "38357760" : nullptr;
+    if (!value) return false;
+    snprintf(p, n, "%s", value);
+    return true;
+}
 int kernel_thread_start(void (*)(void *, int), void *, void **) { return 1; }
 void thread_deallocate(void *) { abort(); }
 int yoga_usb_msc_start(yoga_usb_msc *, uintptr_t, uint8_t *, uint64_t, uint64_t) { return 1; }
 int yoga_usb_msc_read(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
+    if (v1Arg || v2Arg) {
+        assert(busy && sectors == Layout::kSectorsPerPage);
+        const bool v1 = lba == Layout::kStoreV1Lba || lba == Layout::kAfterV1Lba - sectors;
+        assert(v1 || lba == testStoreLba || lba == testStoreLba + (testStorePages-1)*sectors);
+        ++anchorReads;
+        StoreAnchor h{};
+        memcpy(h.magic, v1 ? "YOGADST1" : "YOGADST2", 8);
+        h.pages = v1 ? Layout::kStoreV1Blocks : testStorePages;
+        h.cluster = v1 ? 0 : testCluster;
+        memset(dma, 0, Layout::kPageBytes);
+        memcpy(dma, &h, sizeof(h));
+        if (corruptLba == lba) dma[corruptByte] ^= 1;
+        return 0;
+    }
     assert(lba >= 8 && sectors <= 128 && lba + sectors <= sizeof(media) / 512);
     if (fail) return 1;
     memcpy(dma, media + lba * 512, sectors * 512);
@@ -55,12 +91,80 @@ int yoga_usb_msc_root_read(yoga_usb_msc *msc, uint32_t lba, uint32_t sectors, un
     return yoga_usb_msc_read(msc, lba, sectors);
 }
 int yoga_usb_msc_write(yoga_usb_msc *, uint32_t lba, uint32_t sectors) {
+    if (v2Arg) {
+        assert(busy && lba > testStoreLba && sectors &&
+               lba + sectors <= testStoreLba + (testStorePages - 1) * Layout::kSectorsPerPage);
+        return 0;
+    }
     assert(busy && lba >= 8 && sectors <= 128 && lba + sectors <= sizeof(media) / 512);
     if (fail) return 1;
     memcpy(media + lba * 512, dma, sectors * 512);
     return 0;
 }
 int yoga_usb_msc_sync(yoga_usb_msc *) { ++syncs; return 0; }
+
+static void testStoreTransport() {
+    using namespace DellStoreLayout;
+    const uint32_t before = (kStoreV1Lba - kAfterJournalLba) / kSectorsPerPage;
+    const uint32_t after = (kDataEndLba - kAfterV1Lba) / kSectorsPerPage;
+    assert(validV2Extent(kAfterJournalLba, before) && validV2Extent(kAfterV1Lba, after));
+    assert(!validV2Extent(kAfterJournalLba, before + kPagesPerCluster));
+    assert(!validV2Extent(kAfterV1Lba, after + kPagesPerCluster));
+    assert(!validV2Extent(kAfterJournalLba, before - 1));
+    assert(!validV2Extent(kAfterJournalLba, 0));
+    assert(!validV2Extent(kAfterJournalLba, UINT32_MAX));
+    assert(!validV2Extent(kAfterV1Lba - kSectorsPerCluster, kPagesPerCluster));
+    assert(!validV2Extent(kAfterV1Lba + 1, kPagesPerCluster));
+    assert(!validV2Extent(kJournalLba, kPagesPerCluster));
+    assert(!validV2Extent(UINT64_MAX, kPagesPerCluster));
+
+    storage.sectors = kMediaSectors;
+    firstSector = kRootBeginLba;
+    endSector = kRootEndLba;
+    logSector = kLogLba;
+    logBlocks = kLogBlocks;
+    bool active;
+    uint32_t pages;
+    const auto reject = [&](unsigned expectedReads) {
+        anchorReads = 0;
+        assert(!yogaStoreOpen(active, pages) && !active && pages == 0);
+        assert(!busy && !storeSector && anchorReads == expectedReads);
+    };
+    v1Arg = "262144";
+    v2Arg = "166067";
+    reject(0); // Two store selectors.
+    v1Arg = nullptr;
+    const char *bad[] = {"", "zero", "-1", "166067x", "4294967296", "262144", "166066", "000000166067"};
+    for (auto value : bad) { v2Arg = value; reject(0); }
+    v2Arg = "166067";
+    corruptLba = kStoreV1Lba;
+    reject(1);
+    corruptLba = kAfterV1Lba - kSectorsPerPage;
+    reject(2);
+    const unsigned fields[] = {0, 8, 24, 28, sizeof(StoreAnchor), kPageBytes - 1};
+    for (unsigned offset : fields) {
+        corruptByte = offset;
+        corruptLba = testStoreLba;
+        reject(3);
+        corruptLba = testStoreLba + (testStorePages - 1) * kSectorsPerPage;
+        reject(4);
+    }
+    corruptLba = anchorReads = 0;
+    assert(yogaStoreOpen(active, pages) && active && pages == testStorePages && anchorReads == 4);
+    assert(storeSector == testStoreLba && storeBlocks == pages);
+    assert(!yogaStoreIO(true, 0, media, 1) && !yogaStoreIO(true, pages-1, media, 1));
+    assert(!yogaStoreIO(true, pages-2, media, 2) && !yogaStoreIO(true, UINT32_MAX, media, 1));
+    assert(yogaStoreIO(true, pages-2, media, 1));
+    assert(!yogaJournalIO(true, 1, media, 1));
+    setupDataState = 0;
+    dellDataStatus(4, 2);
+    assert(yoga_data_finished(true));
+    v1Arg = "262144";
+    v2Arg = nullptr;
+    anchorReads = 0;
+    assert(yogaStoreOpen(active, pages) && active && pages == 0 && anchorReads == 2);
+    assert(storeSector == kStoreV1Lba && storeBlocks == kStoreV1Blocks);
+}
 
 struct Finished {};
 void IOSleep(unsigned ms) {
@@ -79,6 +183,11 @@ void IOSleep(unsigned ms) {
     }
     assert(ms == 2000 && !busy);
     if (ticks == 90) {
+        // An unsupported request after the initial boot burst must still
+        // be reported. Repeated requests are counted without extra rows.
+        const YogaKeyTrace::Event fv = {136, 78, 1, 1, 0xe00002c7};
+        assert(yogaKeyTrace.observe(YogaKeyTrace::Unsupported, fv));
+        assert(!yogaKeyTrace.observe(YogaKeyTrace::Unsupported, fv));
         // Simulate a sampler stuck inside the first slow CPU0 print.
         yogaSampleProgress(46, 11);
         yoga_critical_stage(173, 1);
@@ -134,6 +243,9 @@ int main(int argc, char **argv) {
     memcpy(media, "YOGALOG1", 8);
     memcpy(media + 24, &blocks, 4);
     deny = true; // Simulate constant contention on the opportunistic path.
+    yogaKeyTrace.opened();
+    assert(!yogaKeyTrace.observe(YogaKeyTrace::Success, {11, 0, 0, 0, 0}));
+    assert(!yogaKeyTrace.observe(YogaKeyTrace::MissingUserBag, {186, 17, 1, 0, 0xe00002f0}));
     yoga_bootlog_putc('x');
     try { worker(nullptr, 0); } catch (Finished &) {}
     assert(yogaWriterProgress() == (240ull << 8));
@@ -211,4 +323,5 @@ int main(int argc, char **argv) {
     assert(sleptMs==6000 && extra==7 && queued==normal+7 && nextSequence==154 && !busy && extraSaved==6);
     assert(rootFetches==2);
     burst=fail=false;
+    testStoreTransport();
 }

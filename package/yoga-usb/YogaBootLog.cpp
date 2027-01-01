@@ -2,6 +2,7 @@
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
 #include "DellHistory.h"
+#include "YogaKeyTrace.h"
 
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
@@ -16,7 +17,6 @@ extern "C" void dell_boot_trail(unsigned,unsigned,unsigned,unsigned,unsigned,uns
 
 extern "C" void yoga_bootlog_putc(char);
 extern "C" void dell_bootlog_row(const char *,unsigned);
-extern "C" unsigned yoga_paced_opens(void);
 static void storeByte(uint64_t index, char value);
 
 namespace {
@@ -191,7 +191,7 @@ void checkpoint(uint64_t tick, unsigned failures, uint64_t elapsed)
     literal("us] Yoga writer: tick="); decimal(tick);
     literal(" report="); decimal(state >> 8);
     literal(" phase="); decimal(state & 255);
-    literal(" aks_paced="); decimal(yoga_paced_opens());
+    literal(" aks_paced=0"); // Legacy reader field. Opens are no longer paced.
     literal(" missed="); decimal(failures);
     literal(" prev_save_us="); decimal(elapsed);
     const uint64_t fatal = __atomic_load_n(&criticalState, __ATOMIC_ACQUIRE);
@@ -200,6 +200,23 @@ void checkpoint(uint64_t tick, unsigned failures, uint64_t elapsed)
     literal("\n");
     const uint64_t pos = __atomic_fetch_add(&total, used, __ATOMIC_RELAXED);
     for (unsigned i = 0; i < used; ++i) storeByte(pos + i, line[i]);
+}
+
+// Sample with the existing worker, including early boot before checkpoint().
+// Allow every counter to reach the full decimal width of UINT64_MAX.
+void keyTraceReport()
+{
+    YogaKeyTrace::Totals totals;
+    if (!yogaKeyTrace.sample(totals)) return;
+    constexpr unsigned digits = sizeof("18446744073709551615") - 1;
+    char line[sizeof("\nYoga AKS: opens= calls= user_miss= unsupported= errors= repeated=\n")
+              + 6 * digits];
+    const int n = snprintf(line, sizeof line,
+        "\nYoga AKS: opens=%llu calls=%llu user_miss=%llu unsupported=%llu errors=%llu repeated=%llu\n",
+        (unsigned long long)totals.opens, (unsigned long long)totals.calls,
+        (unsigned long long)totals.userMisses, (unsigned long long)totals.unsupported,
+        (unsigned long long)totals.errors, (unsigned long long)totals.repeated);
+    if (n > 0 && n < int(sizeof line)) dell_bootlog_row(line, unsigned(n));
 }
 
 // Only this dedicated worker may join the same queue as a normal snapshot.
@@ -238,6 +255,7 @@ void worker(void *, wait_result_t)
             dell_display_status();
             dell_root_status(extraSaved);
             dell_bench_status();
+            keyTraceReport();
             if (tick >= 60) checkpoint(tick, failures, elapsed);
             const uint64_t start = xhci_now_us();
             writerStage(tick, 2);

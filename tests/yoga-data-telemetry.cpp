@@ -55,12 +55,14 @@ static uint8_t disk[64][4096];
 static constexpr uint32_t kTestStoreBlocks = 2100;
 static uint8_t storeMedia[kTestStoreBlocks][4096];
 static bool storeActive = false, storeOpenOk = true, denyJournalReads = false;
+static uint32_t seededExtentPages;
 static int failStoreWriteBlock = -1, failStoreReadBlock = -1;
 static unsigned failStoreSyncAt = 0, storeSyncCalls = 0, storeWriteCalls = 0, storeReadCalls = 0;
 bool yogaRootsReady() { return false; }
-bool yogaStoreOpen(bool &enabled) {
+bool yogaStoreOpen(bool &enabled, uint32_t &seededPages) {
     if (!storeOpenOk) return false;
     enabled = storeActive;
+    seededPages = seededExtentPages;
     return true;
 }
 bool yogaStoreIO(bool write, uint32_t block, uint8_t *p, uint32_t n) {
@@ -93,6 +95,7 @@ static bool persist=true;
 void dellDataStatus(unsigned mode,unsigned cursor) {statusMode=mode;statusCursor=cursor;}
 bool yogaJournalOpen(bool &enabled) { enabled = persist; return true; }
 bool yogaJournalIO(bool write, uint32_t block, uint8_t *p, uint32_t n) {
+    assert(!seededExtentPages); // The V2 path may check anchors but never replay or append.
     assert(block && n && n<=16);
     assert(!(write && storeActive));
     if (!write && denyJournalReads) return false;
@@ -422,6 +425,94 @@ static void dataStoreTests() {
     memset(disk, 0, sizeof disk);
     memset(storeMedia, 0, sizeof storeMedia);
     puts("PASS 16 GiB YogaDataStore migration, power-loss retry, O(1) resume, in-place overwrite, 4-way cache eviction and corruption guards");
+}
+
+static void seededStoreTests() {
+    using Store = YogaDataStore;
+    namespace L = DellStoreLayout;
+    Seed seed{};
+    uint8_t id[32] = {0x37};
+    YogaDataOverlay cow;
+    YogaDataJournal journal;
+    Store st;
+    st.cacheSets = 0;
+    storeActive = persist = true;
+    storeWriteCalls = 0;
+    const auto reject = [&]() {
+        const auto before = storeWriteCalls;
+        assert(!st.open(seed, cow, journal, id));
+        assert(storeWriteCalls == before && !st.migratedThisBoot && statusMode == 3);
+        st.clear();
+        assert(!allocated);
+    };
+    // Minimal whole-cluster store, then a partial second directory page.
+    for (const uint32_t pages : {L::kPagesPerCluster, L::kEntriesPerPage + L::kPagesPerCluster}) {
+        seededExtentPages = pages;
+        memset(storeMedia, 0, sizeof(storeMedia));
+        memset(storeMedia[pages-1], 0xac, L::kPageBytes);
+        reject(); // Blank V2 must not migrate the existing V1 journal.
+        Store::Superblock sb{};
+        memcpy(sb.magic, "YOGASUP2", 8);
+        sb.version = 2;
+        sb.totalBlocks = pages;
+        sb.dirStart = L::kDirStart;
+        sb.dirBlocks = pages == L::kPagesPerCluster ? 1 : 2;
+        sb.dataStart = sb.dirStart + sb.dirBlocks;
+        sb.maxSlots = pages - sb.dataStart - 1;
+        memcpy(sb.seed, id, sizeof(id));
+        const auto commit = [&]() {
+            sb.crc32 = Store::crc32(reinterpret_cast<const uint8_t *>(&sb),
+                                    sizeof(sb) - sizeof(sb.crc32));
+            memcpy(storeMedia[1], &sb, sizeof(sb));
+        };
+        commit(); reject(); // No initial pages.
+        sb.initialSlots = 1;
+        commit(); reject(); // Missing initial page.
+        Store::putLe32(storeMedia[sb.dirStart], Store::kDirValidBit);
+        sb.importedRecords = 1;
+        commit(); reject(); // Journal metadata belongs only to V1.
+        sb.importedRecords = 0;
+        sb.version = 1;
+        commit(); reject();
+        sb.version = 2;
+        --sb.maxSlots;
+        commit(); reject(); // Valid checksum but a geometry inconsistent with the anchors.
+        ++sb.maxSlots;
+        commit();
+        storeMedia[1][0] ^= 1;
+        reject();
+        storeMedia[1][0] ^= 1;
+        auto &padding = storeMedia[sb.dataStart - 1][L::kPageBytes - 1];
+        padding = 1;
+        reject();
+        padding = 0;
+        persist = false;
+        reject(); // Journal identity validation still required.
+        persist = true;
+        memset(storeMedia[sb.dataStart], 0x5b, L::kPageBytes);
+        assert(st.open(seed, cow, journal, id) && st.seededStore && !st.migratedThisBoot);
+        assert(st.maxSlots == sb.maxSlots && st.allocatedSlots == 1 && st.initialSlots == 1);
+        uint8_t bytes[L::kPageBytes] = {};
+        YogaDataJournal::Span span{bytes};
+        bool oom = false;
+        assert(st.transfer(seed, cow, journal, id, &span, false, 0, sizeof(bytes), oom) == sizeof(bytes));
+        assert(bytes[0] == 0x5b);
+        for (uint64_t page = 1; page < sb.maxSlots; ++page) {
+            bytes[0] = uint8_t(page);
+            assert(st.transfer(seed, cow, journal, id, &span, true, page * sizeof(bytes),
+                               sizeof(bytes), oom) == sizeof(bytes));
+        }
+        assert(st.allocatedSlots == sb.maxSlots && storeMedia[pages-2][0] == uint8_t(sb.maxSlots-1));
+        assert(storeMedia[pages-1][0] == 0xac);
+        st.clear();
+        assert(st.open(seed, cow, journal, id) && st.allocatedSlots == sb.maxSlots);
+        st.clear();
+        assert(!allocated && st.totalBlocks == L::kStoreV1Blocks);
+    }
+    seededExtentPages = 0;
+    storeActive = false;
+    memset(storeMedia, 0, sizeof(storeMedia));
+    puts("PASS seeded V2 isolation, geometry, final partial directory, in-place I/O and resume");
 }
 
 struct ApfsSeed {
@@ -1005,6 +1096,7 @@ int main() {
     assert(K::kDefaultLockState == 0);
     assert(!K::isPerUserHandle(0, 0) && !K::isPerUserHandle(1, 0) &&
            !K::isPerUserHandle(1, static_cast<uint64_t>(-3)) &&
+           !K::isPerUserHandle(1, static_cast<uint64_t>(-6)) &&
            K::isPerUserHandle(1, static_cast<uint64_t>(-501)));
     uint8_t der[192] = {};
     const size_t derLen = K::encodeDeviceState(der, sizeof(der));
@@ -1039,13 +1131,6 @@ int main() {
     assert(WD::query(9,0,0,false,false,true,2,true) == WD::BadShape);
     assert(WD::query(0,0,1,false,false,false,0,false) == WD::BadShape);
     assert(WD::query(0,1,1,true,false,false,0,false) == WD::BadShape);
-    YogaOpenPacer pacer{};
-    for (unsigned i=0; i<8; ++i) assert(!pacer.burst(112, 900000));
-    for (unsigned i=0; i<100; ++i) assert(pacer.burst(112, 999999));
-    assert(!pacer.burst(113, 999999) && pacer.burst(112, 999999));
-    assert(!pacer.burst(144, 999999) && !pacer.burst(112, 999999));
-    for (unsigned i=0; i<8; ++i) pacer.burst(112, 999999);
-    assert(!pacer.burst(112, 1000000));
     for (unsigned scenario=0; scenario<10; ++scenario) {
         using C = YogaCxVote;
         uint32_t vote = C::baseline;
@@ -1177,7 +1262,7 @@ int main() {
     assert(!YogaAdreno::registerAddress(0x03d00000, 1, addr));
     assert(!YogaAdreno::registerAddress(0, 0, addr));
     assert(!strcmp(YogaAdreno::probe([](const char *, uint32_t &) { return false; }), "chip-id"));
-    cacheTests(); prefetchTests(); journalTests(); setupRecoveryTests(); dataStoreTests(); apfsDataRoleTests(); gpuBringupTests();
+    cacheTests(); prefetchTests(); journalTests(); setupRecoveryTests(); dataStoreTests(); seededStoreTests(); apfsDataRoleTests(); gpuBringupTests();
     puts("Journal recovery, cache, GPU bringup and governor PASS");
     Seed seed;
     memset(seed.first, 42, 4096);

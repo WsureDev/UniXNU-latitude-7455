@@ -3,8 +3,43 @@
 #include <cstdint>
 #include <cstring>
 #include "YogaKeySession.h"
+#include "YogaKeyTrace.h"
+
+static void testTrace() {
+    using T = YogaKeyTrace;
+    T trace{};
+    T::Totals totals;
+    assert(!trace.sample(totals));
+    // c93e778 stopped recording after eight opens and 24 method calls.
+    constexpr unsigned bootCalls = 24;
+    for (unsigned i = 0; i < bootCalls; ++i) {
+        trace.opened();
+        assert(!trace.observe(T::Success, {11, 0, 0, 0, 0}));
+    }
+    assert(!trace.observe(T::MissingUserBag, {186, 17, 1, 0, 0xe00002f0}));
+    const T::Event probe = {11, 78, 1, 1, 0xe00002c7};
+    assert(trace.observe(T::Unsupported, probe));
+    assert(!trace.observe(T::Unsupported, probe));
+    assert(trace.observe(T::Unsupported, {11, 74, 2, 0, 0xe00002c7}));
+    assert(trace.observe(T::Unsupported, {136, 74, 2, 0, 0xe00002c7}));
+    assert(trace.observe(T::Unsupported, {136, 74, 1, 0, 0xe00002c7}));
+    assert(trace.observe(T::Unsupported, {136, 74, 1, 1, 0xe00002c7}));
+    assert(trace.observe(T::Error, {136, 74, 1, 1, 0xe00002c2}));
+    const T::Event sidp = {136, 84, 4, 0, 0xe00002e6};
+    for (unsigned i = 0; i < bootCalls; ++i) {
+        assert(trace.observe(T::Unsupported, sidp));
+        assert(!trace.observe(T::Unsupported, sidp));
+        assert(trace.sample(totals));
+        assert(!trace.sample(totals));
+        assert(totals.opens == bootCalls && totals.userMisses == 1 && totals.errors == 1);
+        assert(totals.unsupported == 6 + 2 * (i + 1));
+        assert(totals.repeated == 1 + (i + 1));
+        assert(totals.calls == bootCalls + totals.userMisses + totals.unsupported + totals.errors);
+    }
+}
 
 int main() {
+    testTrace();
     YogaKeySession s;
 
     // Before handshake: all operational selectors return NotReady, including selector 84.
@@ -39,6 +74,14 @@ int main() {
     assert(s.request(YogaKeySession::kSelExtendedDeviceState, 1, 0, true, false, true) == YogaKeySession::DeviceState);
     assert(!YogaKeySession::isPerUserHandle(1, 0));
     assert(!YogaKeySession::isPerUserHandle(1, static_cast<uint64_t>(static_cast<int64_t>(-3))));
+    // Both zero- and sign-extended IOKit scalars name the same 32-bit handle.
+    assert(!YogaKeySession::isPerUserHandle(1, static_cast<uint32_t>(-6)));
+    assert(!YogaKeySession::isPerUserHandle(1, static_cast<uint64_t>(-6)));
+    assert(YogaKeySession::isPerUserHandle(1, static_cast<uint32_t>(-5)));
+    assert(YogaKeySession::isPerUserHandle(1, static_cast<uint32_t>(-7)));
+    assert(YogaKeySession::isPerUserHandle(1, static_cast<uint32_t>(-501)));
+    assert(!YogaKeySession::isPerUserHandle(0, static_cast<uint64_t>(-501)));
+    assert(!YogaKeySession::isPerUserHandle(2, static_cast<uint64_t>(-501)));
     assert(YogaKeySession::isPerUserHandle(1, static_cast<uint64_t>(static_cast<int64_t>(-501))));
 
     uint8_t key[32], plain[32], blob[YogaKeySession::kTagBytes + 32], out[32], der[192];
