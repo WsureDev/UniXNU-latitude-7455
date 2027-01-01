@@ -760,7 +760,12 @@ extern "C" uint64_t dell_bench_origin(void) {
     return Thena::until-uint64_t(Thena::runSeconds)*1000000;
 }
 extern "C" void dell_bench_start(void);
-extern "C" void dell_bench_start(void) { Thena::begin(); }
+extern "C" void dell_wifi_observe(void);
+extern "C" void dell_bench_start(void) {
+    Thena::begin();
+    if (!Thena::shortCheck && Thena::load(Thena::monitoring) && !Thena::load(Thena::stopping))
+        dell_wifi_observe();
+}
 extern "C" void dell_bench_status(void);
 extern "C" void dell_bench_status(void) {
     if (!Thena::load(Thena::stopping)) Thena::status("run");

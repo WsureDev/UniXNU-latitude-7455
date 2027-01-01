@@ -89,8 +89,22 @@ static inline bool dellSameTile(const uint32_t *in,const uint32_t *old,uint64_t 
     }
     return !(delta&mask);
 }
-static inline uint32_t dellPixel(uint32_t p,bool xr10) {
-    return xr10 ? (0xff000000u | ((p>>2)&0xffu) | ((p>>4)&0xff00u) | ((p>>6)&0xff0000u)) : p;
+static constexpr uint64_t dellBothLanes(uint32_t word) {
+    return word | (uint64_t(word)<<32);
+}
+// The channel masks discard all bits shifted across the 32-bit boundary.
+// Both lanes use the same scalar integer operations, including on kernels
+// built with -mgeneral-regs-only.
+static inline uint64_t dellPixels(uint64_t p,bool xr10) {
+    return xr10 ? (dellBothLanes(0xff000000u) | ((p>>2)&dellBothLanes(0xffu)) |
+                   ((p>>4)&dellBothLanes(0xff00u)) | ((p>>6)&dellBothLanes(0xff0000u))) : p;
+}
+static inline void dellWritePair(volatile uint32_t *out,uint32_t *back,uint64_t pixels,bool xr10) {
+    // NativeLegacyRequest.h uses aligned 64-bit volatile stores on this GOP.
+    // Shadow RAM can be only word-aligned. Never copy from the destination.
+    typedef uint64_t __attribute__((__may_alias__)) GopPair;
+    __builtin_memcpy(back,&pixels,sizeof(pixels));
+    *reinterpret_cast<volatile GopPair *>(out)=dellPixels(pixels,xr10);
 }
 // Keep the first/forced paint linear. On a sparse swap, convert only the
 // dirty pixels. Never read the A8 plane, GOP or row padding.
@@ -109,24 +123,60 @@ __attribute__((noinline,unused)) static uint64_t dellCopyChanged(volatile void *
     for(uint32_t y=0;y<height;++y) {
         const auto *in=reinterpret_cast<const uint32_t *>(s+y*srcStride);
         auto *out=reinterpret_cast<volatile uint32_t *>(d+y*dstStride);
+        // A padded stride can alternate alignment. The validated tile width
+        // guarantees that a pair never crosses a row or enters its padding.
+        const bool aligned=!(reinterpret_cast<uintptr_t>(out)&(sizeof(uint64_t)-1));
         if(!valid) {
-            for(uint32_t x=0;x<width;++x) {
-                const uint32_t p=in[x];
-                back[x]=p;
-                out[x]=dellPixel(p,xr10);
+            if(aligned) {
+                for(uint32_t x=0;x<width;x+=16) {
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+                    for(unsigned j=0;j<16;j+=2) {
+                        uint64_t pixels;
+                        __builtin_memcpy(&pixels,in+x+j,sizeof(pixels));
+                        dellWritePair(out+x+j,back+x+j,pixels,xr10);
+                    }
+                }
+            } else {
+                for(uint32_t x=0;x<width;++x) {
+                    const uint32_t p=in[x];
+                    back[x]=p;
+                    out[x]=uint32_t(dellPixels(p,xr10));
+                }
             }
             bytes+=uint64_t(width)*4;
         } else {
             const uint32_t mask=xr10 ? 0x3fcff3fcu : 0xffffffffu;
-            const uint64_t pair=mask | (uint64_t(mask)<<32);
+            const uint64_t pair=dellBothLanes(mask);
             for(uint32_t x=0;x<width;x+=16) {
                 if(dellSameTile(in+x,back+x,pair))continue;
-                for(unsigned col=x;col<x+16;++col) {
-                    const uint32_t p=in[col];
-                    if(!((p^back[col])&mask))continue;
-                    back[col]=p;
-                    out[col]=dellPixel(p,xr10);
-                    bytes+=4;
+                // Keep pair offsets constant across one existing 16-pixel
+                // tile. This separates address generation from lane tests.
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+                for(unsigned j=0;j<16;j+=2) {
+                    const unsigned col=x+j;
+                    uint64_t pixels,previous;
+                    __builtin_memcpy(&pixels,in+col,sizeof(pixels));
+                    __builtin_memcpy(&previous,back+col,sizeof(previous));
+                    const uint64_t changed=(pixels^previous)&pair;
+                    if(aligned && uint32_t(changed) && (changed>>32)) {
+                        dellWritePair(out+col,back+col,pixels,xr10);
+                        bytes+=sizeof(pixels);
+                        continue;
+                    }
+                    if(!changed)continue;
+                    // A sparse change must not rewrite its clean neighbour.
+                    for(unsigned k=0;k<2;++k) {
+                        const unsigned lane=col+k;
+                        const uint32_t p=in[lane];
+                        if(!((p^back[lane])&mask))continue;
+                        back[lane]=p;
+                        out[lane]=uint32_t(dellPixels(p,xr10));
+                        bytes+=sizeof(p);
+                    }
                 }
             }
         }

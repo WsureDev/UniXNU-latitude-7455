@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdint.h>
+#include "DellSafety.h"
 
 // Retain only two numeric summaries from the latest validated log. No change
 // to the two-slot container, sector count or the atomic commit procedure.
@@ -10,14 +11,18 @@ struct Row {
     uint64_t first;
     unsigned ms,peak,key,pad,copy,stop;
     bool valid(uint64_t last) const {
-        const unsigned maxMs = (stop == 1) ? 1081000u : 864000000u;
-        return first && first<=last && ms<=maxMs && peak>=50 && peak<=1500 &&
-               key<=1000000 && pad<=1000000 && copy<=ms && stop<=4;
+        // Unbounded desktop runs can outlive the old timed profiles. Trust
+        // only representable counters, chronological fields and known stop codes.
+        return first && first<=last && peak>=Thena::Safety::sensorMinDC &&
+               peak<=Thena::Safety::sensorMaxDC && copy<=ms && stop<=4;
     }
 };
 struct Reader {
     Row slots[2];
-    char line[192];
+    // Maximum serialized field widths of the two u64 and six u32 values.
+    char line[sizeof("[18446744073709551615us] Thena trail first=18446744073709551615"
+                     " ms=4294967295 peak=4294967295 key=4294967295 pad=4294967295"
+                     " copy=4294967295 stop=4294967295")];
     unsigned len;
     static bool take(const char *&p,const char *s) {
         while(*s)if(*p++!=*s++)return false;

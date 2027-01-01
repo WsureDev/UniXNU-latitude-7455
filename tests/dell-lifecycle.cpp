@@ -187,6 +187,8 @@ struct FakeHardware {
 static void ecConfigure() {}
 static void ecStatus() {}
 static void ecLaunch() {}
+static unsigned wifiReads;
+extern "C" void dell_wifi_observe(void) { assert(armed && ++wifiReads==1); }
 #include "ThenaFixture.inc"
 
 static bool accept(unsigned port,const uint8_t *b,unsigned n) {
@@ -431,6 +433,7 @@ int main(int argc,char **argv) {
         if (scenario==57) { dell_hid_start(); dell_bench_verify(); }
         assert(dell_root_interval_us()==0);
         dell_bench_start();
+        assert(wifiReads==1);
         assert(!shortCheck && armed);
         if (scenario>=89) exerciseUnlimited();
         if (scenario>=71) exerciseSetup();

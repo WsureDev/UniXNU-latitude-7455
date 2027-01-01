@@ -6,9 +6,13 @@ cd "$(dirname "$0")/.."
 root=$PWD
 src="$root/package/yoga-usb"
 work=$(mktemp -d "${TMPDIR:-/tmp}/thena-tests.XXXXXXXX")
-trap 'rm -f "$work"/ThenaFixture.inc "$work"/runner "$work"/unit; rmdir "$work"' EXIT
+trap 'rm -f "$work"/ThenaWlanFixture.inc "$work"/ThenaFixture.inc "$work"/runner "$work"/unit; rmdir "$work"' EXIT
 compiler=${CXX:-c++}
 flags=(-std=c++17 -O1 -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -I"$src" -I"$work")
+# Keep the production Wi-Fi reader. Replace only the IOKit includes.
+sed '/^#include <IOKit\//d' "$src/DellWifi.cpp" > "$work/ThenaWlanFixture.inc"
+"$compiler" "${flags[@]}" tests/dell-wlan.cpp -o "$work/unit"
+"$work/unit"
 "$compiler" "${flags[@]}" tests/dell-thena.cpp -o "$work/unit"
 "$work/unit"
 for spec in "true:false" "false:true" "false:false";do

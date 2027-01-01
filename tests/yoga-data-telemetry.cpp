@@ -1072,9 +1072,71 @@ static void cacheTests() {
         }
     }
     assert(c.fetched == 70 && c.hits == 67);
-    YogaDemand d;
-    assert(!d.update(90, 4, 10, 570) && d.update(90, 4, 10, 570) == 1);
-    assert(!d.update(98, 4, 0, -9999) && d.update(97, 4, 10, 810) == -1);
+}
+
+static void amuTests() {
+    YogaCoreSample a,b;
+    YogaAmuTotals ca,cb;
+    YogaAmuCluster report;
+    a.update(0,100,200);
+    report.collect(a,ca);
+    assert(!report.sum.intervals && !report.activeMHz() && !report.effectiveMHz());
+
+    // A 100 ms interval at 2700 MHz, then a flat interval. Another core
+    // spends half of its 300 ms interval at 1900 MHz. Weight by time.
+    a.update(100000,270000100,1920200);
+    a.update(200000,270000100,1920200);
+    b.update(1,0,0);
+    b.update(300001,285000000,2880000);
+    report.collect(a,ca);
+    report.collect(b,cb);
+    assert(report.cores==2 && report.sum.intervals==3 && report.sum.coreUs==500000);
+    assert(report.sum.flatUs==100000 && !report.sum.gaps && !report.deferred);
+    assert(report.dutyPct()==50 && report.activeMHz()==2220 && report.effectiveMHz()==1110);
+    assert(report.maxActiveMHz==2700 && !report.overflow);
+    report={};
+    report.collect(a,ca);
+    report.collect(b,cb);
+    assert(!report.cores && !report.sum.intervals && !report.sum.coreUs);
+
+    // A slow sampler and a low-duty core must contribute all AMU counts.
+    // Synthetic 9 GHz exercises frequencies wider than the old packed field.
+    a.update(20200000,45270000100ULL,97920200);
+    ++a.version; // Writer is publishing. Do not block or advance the cursor.
+    report.collect(a,ca);
+    assert(report.deferred==1 && !report.sum.cycles && ca.cycles==270000000);
+    ++a.version;
+    report={};
+    report.collect(a,ca);
+    assert(report.cores==1 && report.sum.intervals==1 && report.sum.coreUs==20000000);
+    assert(report.dutyPct()==25 && report.activeMHz()==9000 && report.effectiveMHz()==2250);
+    assert(!report.overflow);
+
+    // Rebase discontinuities. Keep valid intervals on both sides, including
+    // short reference deltas and an observable skew above 100% duty.
+    b.update(300101,285108000,2882160);
+    b.update(300201,0,0);       // Counter reset.
+    b.update(300301,100,0);     // Only one counter advanced.
+    b.update(300200,200,200);   // Clock went backwards.
+    b.update(300300,108200,2360);
+    report={};
+    report.collect(b,cb);
+    assert(report.sum.gaps==3 && report.sum.intervals==2 && report.sum.coreUs==200);
+    assert(report.dutyPct()==113 && report.activeMHz()==960 && report.effectiveMHz()==1080);
+    assert(!report.overflow);
+    b.update(300400,108200,2360);
+    report={};
+    report.collect(b,cb);
+    assert(report.sum.flatUs==100 && !report.cores && !report.activeMHz() && !report.dutyPct());
+
+    YogaCoreSample extreme;
+    YogaAmuTotals cursor;
+    extreme.update(0,0,0);
+    extreme.update(1,UINT64_MAX,1);
+    report={};
+    report.collect(extreme,cursor);
+    assert(report.overflow && report.sum.cycles==UINT64_MAX && report.sum.reference==1);
+    puts("AMU weighted duty, active/effective MHz, coverage and gaps PASS");
 }
 int main() {
     using K = YogaKeySession;
@@ -1323,15 +1385,6 @@ int main() {
     int dc;
     assert(!yogaTemperature(123, dc) && yogaTemperature(0x200000 | 605, dc) && dc == 605);
     assert(yogaTemperature(0x200fff, dc) && dc == -1 && !yogaTemperature(0x2007ff, dc));
-    YogaCoreSample sample;
-    sample.update(1, 100, 200);
-    sample.update(100001, 270000100, 1920200);
-    assert(sample.recent(100002) == 2700 && !sample.recent(2300000));
-    sample.update(200001, 270000100, 1920200);
-    assert(!sample.recent(200002));
-    assert(sample.takeHighLoad() == (1ULL << 32) + 2700);
-    assert(!sample.takeHighLoad());
-    sample.update(300001, 405000100, 2880200);
-    assert(sample.recent(300002) == 2700 && !sample.takeHighLoad());
+    amuTests();
     puts("Data COW and telemetry PASS");
 }

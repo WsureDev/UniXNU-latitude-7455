@@ -177,7 +177,12 @@ void IOSleep(unsigned ms) {
         ++sampled;
         assert(ms == (sampled < 46 ? 4000u : 20000u));
         assert(progress == (uint64_t(sampled) << 8));
-        if (sampled == 46) assert(collecting && maps == 4 && reads == 46 * 33);
+        if (sampled == 46) {
+            assert(collecting && maps == 4 && reads == 46 * 33);
+            // Simulate timer-hook counters during one slow sampler interval.
+            samples[1][2].update(0,0,0);
+            samples[1][2].update(20000000,27000000000ULL,192000000);
+        }
         if (sampled == 61) throw Finished{};
         return;
     }
@@ -255,6 +260,11 @@ int main(int argc, char **argv) {
     assert(!yogaCriticalPending());
     try { sampler(nullptr, 0); } catch (Finished &) {}
     assert(ticks == 241 && collecting && maps == 4 && reads == 61 * 33);
+    assert(total < sizeof(earlyCapture));
+    const auto *capture=reinterpret_cast<const char *>(earlyCapture);
+    assert(strstr(capture,"Thena amu cluster=1 report=47 cores=1 n=1 core_us=20000000 cycles=27000000000 ref=192000000 flat_us=0 gaps=0 deferred=0 duty_pct=50 active_MHz=2700 effective_MHz=1350 overflow=0\n"));
+    assert(strstr(capture,"Thena amu cluster=1 report=48 cores=0 n=0 core_us=0 "));
+    assert(strstr(capture,"Thena amu cluster=2 report=61 cores=0 n=0 core_us=0 "));
     assert(displayReports == 34 && powerReports == 11 && pulses == 1);
     assert(queued == 145 && tries == 0 && syncs == 290);
     assert(!yogaUsbLogLock(false) && tries == 1);

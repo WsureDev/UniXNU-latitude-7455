@@ -706,8 +706,8 @@ extern volatile uint64_t native_data_io_reads, native_data_io_writes, native_ram
 }
 
 namespace {
-YogaDemand policy[3];
 YogaCoreSample samples[3][4];
+YogaAmuTotals cpuCursor[3][4]; // Owned solely by the existing sampler thread.
 bool collecting;
 IOMemoryMap *sensors[3];
 IOMemoryMap *channel;
@@ -738,10 +738,11 @@ extern "C" void yoga_clock_sample(void)
     if (cluster >= 3 || core >= 4) return;
     auto &sample = samples[cluster][core];
     const uint64_t now = xhci_now_us();
-    if (now - sample.previous < 50000) return;
+    if (now >= sample.previous && now - sample.previous < YogaCoreSample::readIntervalUs) return;
     asm volatile("mrs %0, id_aa64pfr0_el1" : "=r"(features));
     if (((features >> 44) & 15) == 0) {
         sample.previous = now;
+        sample.seeded = false;
         return;
     }
     uint64_t cycles, reference;
@@ -801,11 +802,10 @@ void yogaSampleReport()
                yogaServiceCount("YogaAdrenoPlatform"), yogaServiceCount("IOGPU"),
                yogaServiceCount("AppleVirtIOEntropy"));
     }
-    const uint64_t now = xhci_now_us();
     for (unsigned c = 0; c < 3; ++c) {
         yogaSampleProgress(current, 10 + 2 * c);
         int peak = -9999;
-        unsigned valid = 0, active = 0, fastest = 0, busiest = 0;
+        unsigned valid = 0;
         if (sensors[c]) {
             for (unsigned s = 1; s <= 10; ++s) {
                 int dc;
@@ -814,22 +814,28 @@ void yogaSampleReport()
                 if (dc > peak) peak = dc;
             }
         }
-        uint64_t busy = 0;
-        for (auto &sample : samples[c]) {
-            busy += sample.takeHighLoad();
-            unsigned duty = 0;
-            const unsigned mhz = sample.recent(now, &duty);
-            if (duty > busiest) busiest = duty;
-            if (mhz) ++active;
-            if (mhz > fastest) fastest = mhz;
-        }
-        const unsigned n = busy >> 32;
+        YogaAmuCluster cluster;
+        for (unsigned i=0; i<4; ++i) cluster.collect(samples[c][i],cpuCursor[c][i]);
+        const auto duty=cluster.dutyPct();
+        const auto active=cluster.activeMHz();
+        const auto effective=cluster.effectiveMHz();
         const unsigned level = channel ? readStatus(channel, 0x118 + c * 8) : UINT32_MAX;
         yogaSampleProgress(current, 11 + 2 * c);
-        printf("Yoga CPU%u: level=%u max_active_MHz=%u samples=%u peak_dC=%d sensors=%u duty_pct=%u demand=%d busy_avg_MHz=%u busy_n=%u\n",
-               c, level,
-               fastest, active, peak, valid, busiest, policy[c].update(busiest, active, valid, peak),
-               n ? static_cast<unsigned>(busy) / n : 0, n);
+        // Reserve one numeric row in the existing log buffer even after GOP
+        // handoff silences printf. No registry or device I/O on this path.
+        // Budget a full 20 decimal digits for every integer in the row.
+        const auto &s=cluster.sum;
+        char row[sizeof("\nThena amu cluster= report= cores= n= core_us= cycles= ref= flat_us= gaps= deferred= duty_pct= active_MHz= effective_MHz= overflow=\n")
+                 + 14*20];
+        const int n=snprintf(row,sizeof row,
+            "\nThena amu cluster=%u report=%llu cores=%u n=%llu core_us=%llu cycles=%llu ref=%llu flat_us=%llu gaps=%llu deferred=%u duty_pct=%llu active_MHz=%llu effective_MHz=%llu overflow=%u\n",
+            c,(unsigned long long)current,cluster.cores,(unsigned long long)s.intervals,
+            (unsigned long long)s.coreUs,(unsigned long long)s.cycles,(unsigned long long)s.reference,
+            (unsigned long long)s.flatUs,(unsigned long long)s.gaps,cluster.deferred,
+            (unsigned long long)duty,(unsigned long long)active,(unsigned long long)effective,unsigned(cluster.overflow));
+        if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
+        printf("Yoga CPU%u: level=%u max_active_MHz=%llu samples=%u peak_dC=%d sensors=%u duty_pct=%llu\n",
+               c,level,(unsigned long long)cluster.maxActiveMHz,cluster.cores,peak,valid,(unsigned long long)duty);
     }
 #define YOGA_COUNT(x) static_cast<unsigned long long>(__atomic_load_n(&(x), __ATOMIC_RELAXED))
     yogaSampleProgress(current, 20);
