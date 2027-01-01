@@ -2,6 +2,7 @@
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
 #include "DellHistory.h"
+#include "DellSafety.h"
 #include "YogaKeyTrace.h"
 
 #include <IOKit/IOLib.h>
@@ -308,7 +309,7 @@ static void storeByte(uint64_t index, char value)
 // A concurrent console producer cannot splice text between counter fields.
 extern "C" void dell_bootlog_row(const char *line, unsigned n)
 {
-    if (!line || n<3 || n>512 || line[0]!='\n' || line[n-1]!='\n') return;
+    if (!line || n<3 || n>Thena::Safety::bootRowBytes || line[0]!='\n' || line[n-1]!='\n') return;
     const uint64_t origin=__atomic_load_n(&firstUs,__ATOMIC_ACQUIRE);
     const uint64_t now=xhci_now_us();
     uint64_t elapsed=now>=origin ? now-origin : 0;

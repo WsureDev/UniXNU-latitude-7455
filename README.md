@@ -18,6 +18,46 @@ The owner reached the macOS 27.3 desktop on e5ab065 and ran applications on
 read-only PCIe4 power observations. On that build the ELAN pad appeared as a
 mouse and Wi-Fi remained unavailable.
 
+### Wi-Fi diagnostics in macOS
+
+On [`0ff3fd2`](https://github.com/WsureDev/UniXNU-latitude-7455/commit/0ff3fd28b21f00a26365691b5cd720a9c663430f)
+the switch still had no effect. Two valid snapshots from the same run
+(6844 and 6845) show the first WCN7850 control-page read on this board.
+W3 restored the endpoint command and the borrowed mapping. AER error
+registers stayed clear. MHI control and status were zero. BHI execution
+environment 0 is consistent with PBL. The meaning of the reported MHI
+version `0xdeadbeef` remains open. All 333,456 listed low pages were
+already managed by XNU. A single-page allocation was out of range and
+released. A contiguous 512 KiB allocation failed. Firmware loading and
+device DMA have yet to start.
+
+The next build embeds a [collector](tools/thena-wifi-probe.sh) and an
+[Aqua login agent](tools/org.unixnu.thena.wifi-probe.plist). Verification
+on the Latitude is pending.
+
+1. Start the new external EFI and log in. Look in `~/Thena-WiFi-Logs/`
+   for a `login` sample. Each file name includes the board commit, UTC
+   timestamp, trigger and a unique suffix. The kernel reports the running
+   revision through `kern.thena_revision`. Modified builds and exports
+   without Git metadata report `unversioned`. An older kernel without this
+   interface skips automatic sampling.
+2. Try the switch, then double-click `~/WiFi-Probe.command`. If the shortcut
+   is unavailable, run `/bin/sh /private/var/ngpu/bin/thena-wifi-probe.sh`
+   without sudo. A new `manual` log leaves the earlier samples intact.
+3. Compare `wifi_ports`, `wifi_power`, driver counts and default-route
+   presence. `no_port` means Network Setup lists no Wi-Fi device. `unknown`
+   means the query was inconclusive. Only the macOS observations are
+   refreshed. The `Thena WLAN` rows come from the same immutable boot
+   observation via `kern.thena_wlan`. The script never probes PCIe itself.
+
+The collector makes no network requests and omits SSIDs, packet contents,
+network addresses and user names. It leaves `~/log.txt` alone. Keep complete
+logs private. A finished file ends in `result=complete`. If no sample
+appears, check `Thena Probe revision` and `Thena Probe install` in the
+external boot log. The script and agent return 0 on installation, -1
+when unchanged, or a positive errno on failure. Installation runs after
+the owner Data mount and before launchd. Conflicting files are preserved.
+
 ### Wireless bring-up · hardware baseline from snapshot 6581
 
 On [`b0443fd`](https://github.com/WsureDev/UniXNU-latitude-7455/commit/b0443fdd7238ddbed5a265b083f569c5d6ec9878) the owner again reported no Wi-Fi. The macOS 27.3
@@ -35,7 +75,7 @@ outside the initial span and zero refused. V2 replay took 497 ms with
 987,832 allocated pages. The snapshot ran for about 2,069 seconds with
 2,025 successful EC reads, zero failures and a peak of 70.9 °C.
 
-#### Next boot · no firmware or DMA
+#### Interpreting the boot diagnostics
 
 This kernel tests the path to the chip before attempting a firmware
 transfer. Wi-Fi scanning and association remain unavailable. Use the

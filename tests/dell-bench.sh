@@ -25,7 +25,14 @@ awk '
 "$compiler" "${flags[@]}" tests/dell-mt.cpp -o "$work/unit"
 "$work/unit"
 # Keep the production Wi-Fi reader. Replace only the IOKit includes.
-sed '/^#include <IOKit\//d' "$src/DellWifi.cpp" > "$work/ThenaWlanFixture.inc"
+cat > "$work/ThenaWlanFixture.inc" <<'CPP'
+#include <cstdlib>
+#include <cstring>
+static bool failReportAllocation=false;
+static void *IOMallocData(size_t n) { return failReportAllocation ? nullptr : std::malloc(n); }
+static void IOFreeData(void *p,size_t) { std::free(p); }
+CPP
+sed '/^#include <IOKit\//d' "$src/DellWifi.cpp" >> "$work/ThenaWlanFixture.inc"
 "$compiler" "${flags[@]}" tests/dell-wlan.cpp -o "$work/unit"
 "$work/unit"
 "$compiler" "${flags[@]}" tests/dell-wifi-bar.cpp -o "$work/unit"

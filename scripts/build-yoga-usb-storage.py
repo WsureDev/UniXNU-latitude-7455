@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Build the upstream verified storage runtime with the Yoga USB transport."""
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 
 
@@ -12,6 +14,50 @@ DEVICE = Path(os.environ['UNIXNU_DEVICE'])
 REFERENCE = Path(os.environ['YOGA_STORAGE_REFERENCE'])
 OUTPUT = TREE / 'build/yoga-usb-sources'
 POLICY_LIMIT = 144 * 1024 * 1024
+
+
+def board_revision(device):
+    """Do not borrow a parent checkout's HEAD or mislabel a modified build."""
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(device), *args], text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+    try:
+        if Path(git('rev-parse', '--show-toplevel')).resolve() == device.resolve():
+            revision = git('rev-parse', '--verify', 'HEAD')
+            # The build also stages an untracked framework lock in this directory.
+            # The stamp identifies the board commit, not the external dependencies.
+            if (re.fullmatch('[0-9a-f]{40}', revision)
+                    and not git('status', '--porcelain', '--untracked-files=no')
+                    and not git('ls-files', '--others', '--exclude-standard', '--',
+                                'tools', 'package', 'scripts', 'patches')):
+                return revision
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return 'unversioned'
+
+
+def embed_probe(device, output):
+    revision = board_revision(device)
+    print(f'Thena Probe build {revision}', flush=True)
+    prefix = 'Thena Probe build '
+    contents = [
+        '// Generated from the device tree. Source revision is also visible in the linked kernel.',
+        f'static const char thena_build[] = "{prefix}{revision}";',
+        'extern "C" const char *thena_probe_revision(void) {',
+        f'    return thena_build + sizeof("{prefix}") - 1;',
+        '}',
+    ]
+    for name, filename in [('script', 'thena-wifi-probe.sh'),
+                           ('agent', 'org.unixnu.thena.wifi-probe.plist')]:
+        source = (device / 'tools' / filename).read_bytes().decode('ascii')
+        if '\0' in source or '\r' in source or not source.endswith('\n'):
+            raise ValueError(f'{filename} needs plain text and LF endings')
+        contents.append(f'extern "C" const char *thena_probe_{name}(void) {{')
+        contents.append('    return')
+        contents.extend('        ' + json.dumps(line) for line in source.splitlines(True))
+        contents[-1] += ';'
+        contents.append('}')
+    (output / 'ThenaProbe.inc').write_text('\n'.join(contents) + '\n')
 
 
 def replace(source, old, new):
@@ -313,6 +359,7 @@ extern "C" void yoga_watchdog_init(void) __asm__("__GLOBAL__sub_I_YogaWatchdog.c
 
 def main():
     adapt_transport()
+    embed_probe(DEVICE, OUTPUT)
     ram = (TREE / 'drivers/RamBlock/NativeRamBlock.cpp').read_text()
     (OUTPUT / 'NativeRamBlock.cpp').write_text(adapt_ram_block(ram))
     adapt_runtime()

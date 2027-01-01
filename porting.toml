@@ -29,6 +29,7 @@ procedure = [
     "Let .github/workflows/stage1-kernel.yml build the full Stage 1 USB root ESP on every push to main."
 ]
 findings = [
+    "The owner Data patch installs a shell collector before the Aqua agent. It exposes two read-only sysctls and leaves all boot arguments unchanged.",
     "Windows confirms an X1E-80-100, 12 cores, and AUO0BA4. The owner reached the desktop and ran applications on 9dbfefa.",
     "Publish IORegistry Role=Data and RoleValue=0x0040 on /System/Volumes/Data AppleAPFSVolume in yoga-macos-startup.patch when diskarbitrationd/GUI executes after early boot, avoiding split-container Sandbox root-translation disablement while satisfying ADMSystem and StorageKit.",
     "Provision built-in unixnu-absentd (CDHash 9405397f678603e4794f2483879be88df7cb6f5c, engineering TrustCache v2) and .skipbuddy in yoga-macos-startup.patch while preserving pinned board.toml and Stage 1 defconfig.",
@@ -197,7 +198,7 @@ evidence = [
 id = "storage"
 status = "planned"
 components = ["ShengUfs", "RamBlock", "VerifiedRoot", "VirtioMmioBlock"]
-paths = ["patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "tests/test-generated-storage.py", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch"]
+paths = ["patches/xnu/thena-probe.patch", "tests/test-probe-install.py", "patches/xnu/yoga-macos-startup.patch", "tests/yoga-isc.cpp", "tools/pack-yoga-isc.py", "tests/yoga-data-telemetry.cpp", "tests/test-generated-storage.py", "package/**", ".github/workflows/macos-data-seed.yml", "tools/build-usb-root.py", "tools/prepare-usb-root-ci.py", "tools/deploy-usb-root.ps1", "scripts/build-yoga-usb-storage.py", "patches/xnu/yoga-usb-storage-runtime.patch", "patches/xnu/defer-early-media-publication.patch"]
 inputs = [
     "Internal NVMe SSD on pcie6a (a 512 GB Kioxia unit observed in the field notes); external USB disk for the Stage 1 root."
 ]
@@ -208,6 +209,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "The VFS installer checks root-owned parent directories and marked regular files, syncs a sibling and publishes by rename. Its mock covers errors, unchanged files, links and interrupted refreshes. A live owner boot is pending.",
     "Snapshot 6581 reused 987832 V2 pages in 497 ms. The WCN7850 probe releases its mappings before the allocation checks. No store layout or USB transport changes.",
     "Snapshot 6137 resumed V2 in 427 ms with 968724 allocated pages. The button repair keeps the existing USB-C root, V2 geometry and input worker.",
     "The USB input worker offers validated ELAN frames to the MT2 service. The read-only PCIe4 observer leaves PCIe6a, the external root and the V2 layout alone.",
@@ -413,6 +415,7 @@ procedure = [
     "Check Thena PTP and padmode after boot. Test slow and rapid one-finger motion, physical click and drag, and vertical and horizontal two-finger scrolling. Record actual pointer response separately from padtime."
 ]
 findings = [
+    "The host suite passed with a shared external log row size and separate Wi-Fi report allocation. Pointer and multitouch routing are unchanged.",
     "On b0443fd the driver accepted all 58 button pairs, 41 primary and 17 secondary. The native stack reached 0xf with 52850 native submissions and zero errors. UI clicks, taps and gestures still need confirmation.",
     "40cc609 suppressed the working pointer button during native tracking. The repair routes the ELAN switch through the independent pointer, latches secondary on two or more confident tips at press and clears the MT2 button bit. 243 synthetic HidP combinations confirmed switch independence from all five contact slots. No pressure field was found.",
     "Peer integration V1. Windows HidP setters on scratch reports confirmed five ELAN collections with tip bit 1 and confidence bit 0. The 26C5035r Trackpad HID Bridge - MT personality matches 05ac:0002 usage 01/02. Host replay covers contact turnover, palm state, handoff, button release and fallback.",
@@ -479,7 +482,7 @@ evidence = [
 id = "network"
 status = "planned"
 components = []
-paths = ["tools/sample-thena-macos.sh", "tests/dell-wifi-*.cpp", "tests/dell-bench.sh", "package/yoga-usb/DellSafety.h", "package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/DellWifi.*", "package/yoga-usb/DellBench.cpp", "tests/dell-wlan.cpp", "tools/check-thena-wifi.py", "tests/test-thena-wifi.py"]
+paths = ["tools/thena-wifi-probe.sh", "tools/org.unixnu.thena.wifi-probe.plist", "tests/test-thena-probe.py", "tools/sample-thena-macos.sh", "tests/dell-wifi-*.cpp", "tests/dell-bench.sh", "package/yoga-usb/DellSafety.h", "package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/DellWifi.*", "package/yoga-usb/DellBench.cpp", "tests/dell-wlan.cpp", "tools/check-thena-wifi.py", "tests/test-thena-wifi.py"]
 inputs = [
     "Thena x1-dell-thena.dtsi and hamoa.dtsi, Windows PCI subsystem and ACPI _DSM, Linux ath12k and UniXNU Ath12kWifi platform ABI. See docs/thena-desktop.md for revisions."
 ]
@@ -490,7 +493,8 @@ procedure = [
     "Read the full Thena WLAN group. Verify bridge, iATU, MSI, command and AER. Compare w3 restoration, MHI and BHI state, then dma32 and alloc32. Power off and use the previous EFI if restoration fails."
 ]
 findings = [
-    "Snapshot 6581 and macOS IORegistry confirmed only a TimeSync YogaEthernet en0. The 17cb:1107 endpoint was in D0 at Gen3 x2 with COMMAND zero. Only slot 2 CFG0 was enabled. Windows assigns both ends 0x7c400000 through 0x7c5fffff. Host tests inject faults at every simulated transaction read and before and after each write. The new hardware stage is unverified.",
+    "Snapshots 6844 and 6845 of 0ff3fd2 agree on a WCN7850 control-page read, both restorations and zero AER errors. BHI EE was zero. XNU managed all 333456 listed low pages. A page allocation was out of range and released. The contiguous 512 KiB request failed. The switch had no effect.",
+    "Snapshot 6581 and macOS IORegistry confirmed only a TimeSync YogaEthernet en0. The 17cb:1107 endpoint was in D0 at Gen3 x2 with COMMAND zero. Only slot 2 CFG0 was enabled. Windows assigns both ends 0x7c400000 through 0x7c5fffff. Host tests inject faults at every simulated transaction read and before and after each write.",
     "Snapshot 6137 reached the WCN7850 configuration page through a Gen3 x2 link. Both functions were in D0 with bus mastering clear. The button repair leaves this read-only observer unchanged.",
     "Read-only PCIe4 enumeration follows PARF, DBI, outbound iATU and the WCN7850 configuration page. Host tests cover power loss, invalid translation, link changes, malformed capabilities and MMIO failures. No radio or configuration writes.",
     "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable.",
@@ -501,10 +505,10 @@ completion = [
     "Verify scan, secure association, DHCP and bidirectional traffic from macOS on this board."
 ]
 limits = [
-    "The MHI control-page transaction still requires a hardware test. MMIO can hang if power disappears. A low allocation cannot demonstrate DMA or interrupt delivery."
+    "Control-page access alone cannot demonstrate a usable controller. MMIO can hang if power disappears. A low allocation cannot demonstrate DMA or interrupt delivery."
 ]
 next_action = [
-    "Verify reversible access, actual low-memory allocation and interrupt routing before firmware. Check BHI, MHI and valid QMI chip and board identity before choosing calibration, then test the control service and traffic."
+    "Compare login and manual samples on the same kernel. Establish exclusive ownership, correct device addressing and interrupt routing before firmware. Check BHI, MHI and valid QMI chip and board identity before choosing calibration, then test the control service and traffic."
 ]
 evidence = [
     { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581 with local IORegistry and Windows PCI memory assignment", result = "WCN7850 configured at 0x7c400000, root and endpoint BME clear, no enabled outbound MEM in the inspected range. Only the early Ethernet interface was exposed. Wi-Fi remains unavailable." },
@@ -561,6 +565,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "Shared board policy now names the existing atomic log row size in bytes. No EC cadence, thermal condition or desktop runtime changed. The EC worker host test passed.",
     "Snapshot 6581 had 2025 successful EC reads and zero failures with a peak of 70.9 C. DellSafety now also records the measured wireless BAR range, temporary outbound slot and MHI page extent. No power or thermal settings changed.",
     "The click repair uses the existing poll cadence for failed releases. Snapshot 6137 peaked at 64.6 C with 334 successful EC temperature updates and zero failures. No timer or thermal limit changed.",
     "No safety threshold changed. Hardware state gates PCIe4 reads. The observer does not change GPIO, EC, vote registers or domain controls.",
@@ -640,7 +645,7 @@ evidence = [
 id = "diagnostics"
 status = "planned"
 components = []
-paths = ["tests/test-thena-wifi.py", "tools/check-thena-wifi.py", "tests/yoga-key-session.cpp", "package/yoga-usb/DellHistory.h", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch"]
+paths = ["patches/xnu/thena-probe.patch", "tests/test-probe-install.py", "tests/test-thena-probe.py", "tools/thena-wifi-probe.sh", "tools/org.unixnu.thena.wifi-probe.plist", "tests/test-thena-wifi.py", "tools/check-thena-wifi.py", "tests/yoga-key-session.cpp", "package/yoga-usb/DellHistory.h", "package/yoga-usb/YogaWatchdog*", "tests/yoga-worker*", "package/yoga-usb/YogaKeySession.h", "patches/xnu/yoga-console-scroll.patch", "patches/xnu/yoga-macos-startup.patch", "package/yoga-usb/YogaKeyEvents.cpp", "patches/xnu/yoga-launch-progress.patch", "package/yoga-usb/YogaBootLog.cpp", "scripts/*diag*", "tools/patch-darwinboot-el2.py", "tools/pack-stage1-esp.py", "tools/read-yoga-boot-log.py", "tools/capture-yoga-cdc.ps1", "package/yoga-cdc/*", "patches/unixnu/**", "patches/xnu/series", "patches/xnu/yoga-arm-init-markers.patch", "patches/xnu/yoga-early-boot-log.patch", "patches/xnu/yoga-boot-diagnostics.patch"]
 inputs = [
     "UEFI boot log at ESP EFI/UniXNU/yoga-boot.log and XNU kernel log volume from the Yoga baseline tooling."
 ]
@@ -651,6 +656,7 @@ procedure = [
     "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "The boot report is published once as kern.thena_wlan. Failed capture publishes no partial string. Login and manual samples pair these rows with driver counts, Wi-Fi power and port observations. The tests cover same-second runs, rollback and malformed results.",
     "The optional macOS sampler counts the Dell HID service and multitouch clients. USB snapshots include aggregate routing and PCIe4 state.",
     "Both snapshot CRCs passed. Snapshot 5908 retained 981035 bytes, panic flag zero, final timestamp about 1775 s.",
     "Retain long-session trail records using format widths, chronology and validated fields. Record cluster and radio handoff diagnostics without raw device identifiers.",
@@ -728,6 +734,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "The storage build embeds the script and plist verbatim. A clean device checkout contributes its full Git revision. A source export uses unversioned. A host cross-compile preserved both files byte for byte.",
     "The optional local macOS sampler identifies en0 below YogaEthernet by provider and child class, emitting a count without addresses. No radio firmware or user data is included in the USB-C payload.",
     "The optional user-session sampler now reports only named tap and secondary-click switches, distinguishing explicit off from unset or unavailable. The boot package changes no login or system preferences.",
     "The optional service inventory includes Apple multitouch and its user client. The boot package retains the current USB-C layout, firmware selection and GPU addon.",

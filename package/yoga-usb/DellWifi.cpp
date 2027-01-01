@@ -4,13 +4,55 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include "DellWifiMemory.h"
+#include "DellSafety.h"
+#ifdef KERNEL
+#include "ThenaProbe.inc"
+#endif
 
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *,uint32_t *,uint64_t *);
 extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *,uint32_t,uint64_t *);
 extern "C" void dell_bootlog_row(const char *,unsigned);
 
 namespace {
+// One boot observation, not a trace of the console. Publish only after
+// releasing mappings and finishing the allocator checks. A sysctl reader
+// sees either no observation or one immutable, NUL-terminated snapshot.
+const char *publishedWlan=nullptr;
+struct WifiReport {
+    char *text=nullptr;
+    size_t used=0;
+    bool failed=false;
+    ~WifiReport() { if(text)IOFreeData(text,used+1); }
+    void append(const char *row,size_t bytes) {
+        if(failed)return;
+        // Each complete row begins and ends with LF. Omit the first LF.
+        size_t size;
+        if(!bytes || __builtin_add_overflow(used,bytes,&size)) {failed=true;return;}
+        char *next=static_cast<char *>(IOMallocData(size));
+        if(!next) {failed=true;return;}
+        if(text) {
+            memcpy(next,text,used);
+            IOFreeData(text,used+1);
+        }
+        memcpy(next+used,row+1,bytes-1);
+        used=size-1;
+        next[used]='\0';
+        text=next;
+    }
+    void publish() {
+        const char *empty=nullptr;
+        if(failed || !text) {
+            constexpr char error[]="\nThena WLAN capture=unavailable\n";
+            dell_bootlog_row(error,sizeof(error)-1);
+        } else if(__atomic_compare_exchange_n(&publishedWlan,&empty,text,false,
+                                             __ATOMIC_RELEASE,__ATOMIC_RELAXED)) {
+            text=nullptr; // owned by publishedWlan for the rest of this boot
+        }
+    }
+};
+
 struct BoardReader {
+    WifiReport report;
     // This port uses 4 KiB pages. Keep just the currently sampled page.
     static constexpr uint32_t pageSize=4096;
     IOMemoryMap *mapping=nullptr;
@@ -29,17 +71,30 @@ struct BoardReader {
         if(mapping)mapping->release();
         mapping=nullptr;
     }
+    void record(const char *line,size_t n) {
+        if(n<=Thena::Safety::bootRowBytes)dell_bootlog_row(line,unsigned(n));
+        else {
+            constexpr char note[]="\nThena WLAN capture=oversize-row-see-sysctl\n";
+            dell_bootlog_row(note,sizeof(note)-1);
+        }
+        report.append(line,n);
+    }
     template<size_t N> void row(const char (&line)[N]) {
-        static_assert(N-1<=512,"complete literal bootlog record");
         close();
-        dell_bootlog_row(line,N-1);
+        record(line,N-1);
     }
     template<class First,class... Args> void row(const char *format,First first,Args... args) {
         close();
-        // YogaBootLog.cpp dell_bootlog_row accepts complete rows up to 512 bytes.
-        char line[512];
+        char line[Thena::Safety::bootRowBytes+1];
         const int n=snprintf(line,sizeof(line),format,first,args...);
-        if(n>0 && unsigned(n)<sizeof(line))dell_bootlog_row(line,unsigned(n));
+        if(n<=0) {report.failed=true;return;}
+        if(unsigned(n)<sizeof(line)) {record(line,unsigned(n));return;}
+        const size_t bytes=size_t(n)+1;
+        char *whole=static_cast<char *>(IOMallocData(bytes));
+        if(!whole) {report.failed=true;return;}
+        if(snprintf(whole,bytes,format,first,args...)==n)record(whole,unsigned(n));
+        else report.failed=true;
+        IOFreeData(whole,bytes);
     }
     bool read(uint32_t address,uint32_t &value) {
         const uint32_t base=address&~(pageSize-1);
@@ -122,11 +177,21 @@ struct BarPages {
 };
 }
 
+extern "C" const char *thena_probe_wlan(void);
+extern "C" const char *thena_probe_wlan(void) {
+    return __atomic_load_n(&publishedWlan,__ATOMIC_ACQUIRE);
+}
+
 // Once after the thermal monitor starts, before the normal desktop workload.
 // No worker, radio power transition, bus mastering or dependency on en0.
 extern "C" void dell_wifi_observe(void);
 extern "C" void dell_wifi_observe(void) {
     using namespace ThenaWifi;
+#ifdef KERNEL
+    char stamp[sizeof("\nThena Probe revision=\n")+sizeof(thena_build)];
+    const int length=snprintf(stamp,sizeof(stamp),"\nThena Probe revision=%s\n",thena_probe_revision());
+    if(length>0 && unsigned(length)<sizeof(stamp))dell_bootlog_row(stamp,unsigned(length));
+#endif
     BoardReader reader;
     const auto s=observe(reader);
     reader.row("\nThena WLAN pins rail=%s wlan=%s bt=%s perst_n=%s clkreq_n=%s wake_n=%s\n",
@@ -152,4 +217,5 @@ extern "C" void dell_wifi_observe(void) {
     Memory::observe(reader,BoardReader::pageSize);
     if(found)Memory::checkAllocation(reader,BoardReader::pageSize);
 #endif
+    reader.report.publish();
 }

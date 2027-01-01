@@ -12,6 +12,11 @@ constexpr unsigned limitDC = 800;     // 80 C, immediate before monitoring.
 constexpr unsigned emergencyDC = 850; // 85 C, immediate even on the desktop.
 
 namespace Safety {
+// Existing YogaBootLog atomic row contract, bytes including both newlines
+// and excluding the terminating NUL. Longer WLAN rows are still exported
+// whole via sysctl, with an explicit diagnostic in the external boot log.
+constexpr unsigned bootRowBytes = 512;
+
 // Latitude 7455 PCI segment 4. Win32_PnPAllocatedResource reports this
 // exact inclusive byte range on both the FastConnect 7800 and its bridge.
 // Snapshot 6581 confirms the 64-bit PCI BAR. A changed allocation prevents

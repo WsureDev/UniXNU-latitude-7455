@@ -305,7 +305,40 @@ static void testPcie() {
     run();has("rp aer=absent");has("dstate=D3");
     has("enumerated=1 rp_bme=1 ep_bme=0 read_only=1");
 }
+static void testReport() {
+    assert(!thena_probe_wlan());
+    {
+        BoardReader reader;
+        reader.row("\nThena WLAN capture=first\n");
+        failReportAllocation=true;
+        reader.row("\nThena WLAN capture=second\n");
+        failReportAllocation=false;
+        reader.report.publish();
+        assert(!thena_probe_wlan());
+        has("capture=unavailable");
+    }
+    records.clear();
+    BoardReader reader;
+    const std::string prefix="\nThena WLAN capture=";
+    const std::string fit(Thena::Safety::bootRowBytes-prefix.size()-1,'a');
+    const std::string longer=fit+"b";
+    reader.row("\nThena WLAN capture=%s\n",fit.c_str());
+    assert(records==prefix+fit+"\n");
+    reader.row("\nThena WLAN capture=%s\n",longer.c_str());
+    has("capture=oversize-row-see-sysctl");
+    assert(!thena_probe_wlan());
+    reader.report.publish();
+    const auto *saved=thena_probe_wlan();
+    assert(saved && saved==prefix.substr(1)+fit+"\n"+prefix.substr(1)+longer+"\n");
+    BoardReader second;
+    second.row("\nThena WLAN capture=another\n");
+    second.report.publish();
+    assert(thena_probe_wlan()==saved);
+    records.clear();
+}
+
 int main(){
+    testReport();
     // Pinned board layout, independent from the production constant table.
     for(unsigned i:{214u,117u,116u,146u,147u,148u}){
         const auto p=0xf100000u+i*4096;

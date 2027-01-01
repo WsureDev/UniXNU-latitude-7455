@@ -1,0 +1,187 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8720,4 +8720,176 @@ yoga_ensure_parents(proc_t p, user_addr_t scratch, const char *path)
+ }
++/*
++ * Owner Data is mounted and its firmlinks are live. No user process runs
++ * until load_init_program execs launchd. Keep this diagnostic optional:
++ * its status is logged independently of the required Data mount status.
++ */
++#include <sys/stdio.h>  /* RENAME_NOFOLLOW_ANY, RENAME_EXCL */
++
++extern const char *thena_probe_revision(void);
++extern const char *thena_probe_wlan(void);
++extern const char *thena_probe_script(void);
++extern const char *thena_probe_agent(void);
++
++/* The board owns both immutable strings for the life of the kernel.
++ * sysctl_handle_string with arg2 == 0 exports strlen + NUL, read only. */
++static int
++thena_revision_sysctl SYSCTL_HANDLER_ARGS
++{
++	const char *value = thena_probe_revision();
++	return value ? sysctl_handle_string(oidp, (void *)(uintptr_t)value, 0, req) : ENOENT;
++}
++
++static int
++thena_wlan_sysctl SYSCTL_HANDLER_ARGS
++{
++	const char *value = thena_probe_wlan();
++	return value ? sysctl_handle_string(oidp, (void *)(uintptr_t)value, 0, req) : ENOENT;
++}
++
++SYSCTL_PROC(_kern, OID_AUTO, thena_revision, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, thena_revision_sysctl, "A", "Thena board source revision");
++SYSCTL_PROC(_kern, OID_AUTO, thena_wlan, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, thena_wlan_sysctl, "A", "Thena WLAN boot observations");
++
++#define THENA_SCRIPT_PATH "/private/var/ngpu/bin/thena-wifi-probe.sh"
++#define THENA_AGENT_PATH "/Library/LaunchAgents/org.unixnu.thena.wifi-probe.plist"
++#define THENA_SCRIPT_HEADER "#!/bin/sh\n# org.unixnu.thena.wifi-probe\n"
++#define THENA_AGENT_HEADER "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- org.unixnu.thena.wifi-probe -->\n"
++/* Preserve native_gpu_addon_write's result convention: -1 unchanged,
++ * 0 installed, positive errno on failure. */
++#define THENA_PROBE_UNCHANGED (-1)
++
++struct thena_probe_file {
++	const char *path;
++	const char *pending;
++	const char *header;
++	const char *data;
++	uint32_t mode;
++	vfs_context_t ctx;
++};
++
++/* Reject symlinks at every component, devices and hard-linked files. Only
++ * replace an earlier copy with our stable header, including staging files. */
++static int
++thena_probe_check(const struct thena_probe_file *file, const char *path, bool directory)
++{
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW_ANY | VNODE_LOOKUP_NOFOLLOW, &vp, file->ctx);
++	if (error) {
++		return error;
++	}
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_mode);
++	if (!directory) {
++		VATTR_WANTED(&va, va_nlink);
++	}
++	/* All parents in the Latitude owner Data template are root:wheel 0755. */
++	if (vnode_vtype(vp) != (directory ? VDIR : VREG)) {
++		error = directory ? ENOTDIR : EEXIST;
++	} else if (!(error = vnode_getattr(vp, &va, file->ctx))) {
++		if (!VATTR_IS(&va, va_uid, 0) || !VATTR_IS_SUPPORTED(&va, va_mode) ||
++		    (va.va_mode & (S_IWOTH | S_IWGRP)) ||
++		    (!directory && !VATTR_IS(&va, va_nlink, 1))) {
++			error = EPERM;
++		} else if (!directory) {
++			char header[MAX(sizeof(THENA_AGENT_HEADER), sizeof(THENA_SCRIPT_HEADER))];
++			int length = (int)strlen(file->header), resid = 0;
++			error = vn_rdwr(UIO_READ, vp, header, length, 0, UIO_SYSSPACE, IO_NOAUTH,
++			    vfs_context_ucred(file->ctx), &resid, vfs_context_proc(file->ctx));
++			if (!error && (resid || memcmp(header, file->header, length))) {
++				error = EEXIST;
++			}
++			if (!error && native_gpu_addon_equal(vp, (const uint8_t *)file->data,
++			    strlen(file->data), file->mode, file->ctx)) {
++				error = THENA_PROBE_UNCHANGED;
++			}
++		}
++	}
++	vnode_put(vp);
++	return error;
++}
++
++static int
++thena_probe_put(proc_t p, user_addr_t scratch, const struct thena_probe_file *file)
++{
++	if (!file->data || strncmp(file->data, file->header, strlen(file->header))) {
++		return EINVAL;
++	}
++	/* Validate each parent before creating the next. The scratch page's
++	 * initial argv area is unused until launchd exec, below the saved envp. */
++	char path[MAX(sizeof(THENA_SCRIPT_PATH), sizeof(THENA_AGENT_PATH))];
++	if (strlcpy(path, file->path, sizeof(path)) >= sizeof(path)) {
++		return ENAMETOOLONG;
++	}
++	int error;
++	for (char *sep = strchr(path + 1, '/'); sep; sep = strchr(sep + 1, '/')) {
++		*sep = '\0';
++		error = thena_probe_check(file, path, true);
++		if (error == ENOENT) {
++			struct mkdir_args request = { .path = scratch, .mode = 0755 };
++			int32_t result = 0;
++			error = copyout(path, scratch, strlen(path) + 1);
++			if (!error) {
++				error = mkdir(p, &request, &result);
++			}
++			if (!error || error == EEXIST) {
++				error = thena_probe_check(file, path, true);
++			}
++		}
++		if (error) {
++			return error;
++		}
++		*sep = '/';
++	}
++
++	error = thena_probe_check(file, file->path, false);
++	if (error && error != ENOENT) {
++		return error;
++	}
++	bool create = error == ENOENT;
++	/* Write and fsync a sibling before publishing. A failed refresh must
++	 * leave the previous working script or agent intact. */
++	error = thena_probe_check(file, file->pending, false);
++	if (!error || error == ENOENT) {
++		error = native_gpu_addon_write(file->pending, (const uint8_t *)file->data,
++		    strlen(file->data), file->mode, file->ctx);
++	}
++	if (error && error != THENA_PROBE_UNCHANGED) {
++		return error;
++	}
++	size_t from_size = strlen(file->pending) + 1;
++	struct renameatx_np_args request = {
++		.fromfd = AT_FDCWD, .from = scratch, .tofd = AT_FDCWD, .to = scratch + from_size,
++		.flags = RENAME_NOFOLLOW_ANY | (create ? RENAME_EXCL : 0)
++	};
++	int32_t result = 0;
++	if ((error = copyout(file->pending, request.from, from_size)) ||
++	    (error = copyout(file->path, request.to, strlen(file->path) + 1))) {
++		return error;
++	}
++	return renameatx_np(p, &request, &result);
++}
++
++static void
++thena_probe_install(proc_t p, user_addr_t scratch)
++{
++	const struct thena_probe_file script = {
++		THENA_SCRIPT_PATH, THENA_SCRIPT_PATH ".new", THENA_SCRIPT_HEADER,
++		thena_probe_script(), 0755, vfs_context_current()
++	};
++	int script_status = thena_probe_put(p, scratch, &script);
++	int agent_status = ECANCELED;
++	if (!script_status || script_status == THENA_PROBE_UNCHANGED) {
++		const struct thena_probe_file agent = {
++			THENA_AGENT_PATH, THENA_AGENT_PATH ".new", THENA_AGENT_HEADER,
++			thena_probe_agent(), 0644, vfs_context_kernel()
++		};
++		agent_status = thena_probe_put(p, scratch, &agent);
++	}
++	printf("Thena Probe install script=%d agent=%d\n", script_status, agent_status);
++}
+ static void
+ yoga_macos_runtime_standins(proc_t p, user_addr_t scratch)
+ {
+@@ -8813,4 +8985,5 @@ native_owner_macos_hardware_volume(proc_t p, user_addr_t scratch)
+-	yoga_macos_runtime_standins(p, scratch);
++	yoga_macos_runtime_standins(p, scratch);
++	thena_probe_install(p, scratch);
+ }
+ /*
+  * macOS: +[IOGPUMetalDevice registerAcceleratorService:] loads <MetalPluginName>.bundle from the first of /Library/GPUBundles and
