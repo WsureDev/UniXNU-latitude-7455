@@ -52,10 +52,15 @@ def embed_probe(device, output):
         source = (device / 'tools' / filename).read_bytes().decode('ascii')
         if '\0' in source or '\r' in source or not source.endswith('\n'):
             raise ValueError(f'{filename} needs plain text and LF endings')
-        contents.append(f'extern "C" const char *thena_probe_{name}(void) {{')
-        contents.append('    return')
+        # 26C5035r prelinks native __TEXT inside the retained kexts. Plain
+        # literals overflowed its free run in d156e32. XNU MakeInc.def
+        # links __DATA,__const into the read-only __DATA_CONST segment.
+        contents.append(f'static const char thena_{name}[] '
+                        '__attribute__((section("__DATA,__const"))) =')
         contents.extend('        ' + json.dumps(line) for line in source.splitlines(True))
         contents[-1] += ';'
+        contents.append(f'extern "C" const char *thena_probe_{name}(void) {{')
+        contents.append(f'    return thena_{name};')
         contents.append('}')
     (output / 'ThenaProbe.inc').write_text('\n'.join(contents) + '\n')
 

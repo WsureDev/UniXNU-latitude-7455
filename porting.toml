@@ -209,7 +209,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
-    "The VFS installer checks root-owned parent directories and marked regular files, syncs a sibling and publishes by rename. Its mock covers errors, unchanged files, links and interrupted refreshes. A live owner boot is pending.",
+    "A cross-compiled probe object keeps both installer inputs as intact constant arrays. The VFS installer checks root-owned parent directories and marked regular files, syncs a sibling and publishes by rename. Its mock covers errors, unchanged files, links and interrupted refreshes. A live owner boot is pending.",
     "Snapshot 6581 reused 987832 V2 pages in 497 ms. The WCN7850 probe releases its mappings before the allocation checks. No store layout or USB transport changes.",
     "Snapshot 6137 resumed V2 in 427 ms with 968724 allocated pages. The button repair keeps the existing USB-C root, V2 geometry and input worker.",
     "The USB input worker offers validated ELAN frames to the MT2 service. The read-only PCIe4 observer leaves PCIe6a, the external root and the V2 layout alone.",
@@ -734,7 +734,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
-    "The storage build embeds the script and plist verbatim. A clean device checkout contributes its full Git revision. A source export uses unversioned. A host cross-compile preserved both files byte for byte.",
+    "The first d156e32 prelink needed 0x1dc9c0 bytes of native text and found 0x1db750 available. The two collector arrays now use the existing read-only data section mapping. The storage build embeds the script and plist verbatim. A clean device checkout contributes its full Git revision. A source export uses unversioned. A host cross-compile preserved both files byte for byte.",
     "The optional local macOS sampler identifies en0 below YogaEthernet by provider and child class, emitting a count without addresses. No radio firmware or user data is included in the USB-C payload.",
     "The optional user-session sampler now reports only named tap and secondary-click switches, distinguishing explicit off from unset or unavailable. The boot package changes no login or system preferences.",
     "The optional service inventory includes Apple multitouch and its user client. The boot package retains the current USB-C layout, firmware selection and GPU addon.",
