@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The early test runs after verifying
 // the JMicron root and log region but before publishing the root media.
+#include "DellSafety.h"
 #include "DellSensors.h"
 #include "DellGeni.h"
 #include "DellEc.h"
@@ -28,8 +29,8 @@ namespace Thena {
 // A separate commit selects the longer bench run. No menu flag can turn
 // the preflight image into a desktop boot.
 constexpr bool shortCheck = false;
-// Production desktop and Setup runs have no artificial time limit; 80C/85C
-// thermal and sensor-loss guards stay active every 200 ms.
+// Production desktop and Setup runs have no artificial time limit.
+// The thermal and sensor-loss guards in DellSafety.h stay active.
 constexpr bool timedDesktop = false;
 constexpr unsigned runSeconds = shortCheck ? 7 : (timedDesktop ? 180 : 0);
 constexpr unsigned setupSeconds = (!shortCheck && timedDesktop) ? 900 : 0;
@@ -84,7 +85,7 @@ static Bus<Mmio> bus;
 static Endpoint ep[Ports];
 static Translator decode[Ports];
 static unsigned maxDC, latest, samples, usable, published, reported[Ports], delivered[Ports], drops, health;
-static unsigned empty[Ports], failures[Ports];
+static unsigned padMouse,padPrecision,padTwoTips,padScroll;
 static uint64_t until;
 // One poller. The desktop monitor uses atomic loads of shared counters.
 // A reset acknowledgement is never a sample. No input contents are logged.
@@ -95,7 +96,10 @@ static InputStats inputStats[Ports];
 static uint8_t reportBuffer[reportMax];
 
 static bool activity(Port p,const Output &out) {
-    if (p==Pad) return out.bytes[0] || out.bytes[1] || out.bytes[2];
+    if (p==Pad) {
+        for (unsigned k=0; k<out.count; ++k) if (out.bytes[k]) return true;
+        return false;
+    }
     if (out.bytes[0]) return true;
     for (unsigned k=2; k<8; ++k) if (out.bytes[k]>3) return true;
     return false;
@@ -148,8 +152,8 @@ static unsigned acceptedActive[Ports], afterCopy[Ports], refused[Ports];
 // Merge accepted pad activity up to the next copy that changes the GOP.
 // This bounds a software interval only. A concurrent animation may change
 // other pixels. Do not retain a report, gesture, key or coordinates.
-static uint64_t padSince,padSumUs;
-static unsigned fastPauses,padPairs,pad33,pad66,padPeakUs;
+static uint64_t padSince,padSumUs,padPeakUs;
+static unsigned fastPauses,padPairs,pad33,pad66;
 static void startPadWindow() {
     uint64_t expected=0;
     __atomic_compare_exchange_n(&padSince,&expected,xhci_now_us(),false,
@@ -159,49 +163,55 @@ static void finishPadWindow() {
     if(!__atomic_load_n(&padSince,__ATOMIC_ACQUIRE))return;
     const uint64_t from=__atomic_exchange_n(&padSince,0ull,__ATOMIC_ACQ_REL);
     const uint64_t to=xhci_now_us();
-    if(!from || to<from || to-from>uint64_t(runSeconds)*1000000)return;
-    const unsigned us=unsigned(to-from);
+    if(!from || to<from)return;
+    const uint64_t us=to-from;
     inc(padPairs);
     if(us>=33000)inc(pad33);
     if(us>=66000)inc(pad66);
-    __atomic_fetch_add(&padSumUs,uint64_t(us),__ATOMIC_RELAXED);
-    if(us>load(padPeakUs))set(padPeakUs,us);
+    __atomic_fetch_add(&padSumUs,us,__ATOMIC_RELAXED);
+    uint64_t peak=__atomic_load_n(&padPeakUs,__ATOMIC_RELAXED);
+    while(us>peak && !__atomic_compare_exchange_n(&padPeakUs,&peak,us,false,
+            __ATOMIC_RELEASE,__ATOMIC_RELAXED)) {}
 }
 static void padStatus() {
     char text[224];
-    const unsigned peak=load(padPeakUs);
+    const uint64_t peak=__atomic_load_n(&padPeakUs,__ATOMIC_ACQUIRE);
     const auto sum=__atomic_load_n(&padSumUs,__ATOMIC_ACQUIRE);
     const unsigned slow=load(pad66),late=load(pad33);
     const int n=snprintf(text,sizeof text,
-        "\nThena padtime fast=%u pairs=%u late33=%u late66=%u total_us=%llu peak_us=%u\n",
-        load(fastPauses),load(padPairs),late,slow,(unsigned long long)sum,peak);
+        "\nThena padtime fast=%u pairs=%u late33=%u late66=%u total_us=%llu peak_us=%llu\n",
+        load(fastPauses),load(padPairs),late,slow,(unsigned long long)sum,(unsigned long long)peak);
     if(n>0 && n<int(sizeof text))dell_bootlog_row(text,unsigned(n));
+    const int mode=snprintf(text,sizeof text,
+        "\nThena padmode mouse=%u precision=%u two_tips=%u scroll=%u\n",
+        load(padMouse),load(padPrecision),load(padTwoTips),load(padScroll));
+    if(mode>0 && mode<int(sizeof text))dell_bootlog_row(text,unsigned(mode));
 }
 // Wake sooner only after a new non-neutral pad submission past first GOP.
 // No extra read unless the same existing active-low check requests it.
 // The last two fresh validated readings can only disable this speedup.
 static unsigned inputSleep(unsigned previous,unsigned &budget) {
-    if(load(afterCopy[Pad])!=previous)budget=3;
-    if(!budget)return 8;
+    if(load(afterCopy[Pad])!=previous)budget=Safety::fastPollCount;
+    if(!budget)return Safety::normalPollMs;
     const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
     const uint64_t t=xhci_now_us();
     const unsigned a=load(recent1),b=load(recent2);
     if(shortCheck || !load(monitoring) || load(stopping) || !(load(usable)&(1u<<Pad)) ||
-       !last || t<last || t-last>400000 || a<50 || b<50 || a>=610 || b>=610 || load(latest)>=610) {
-        budget=0;return 8;
+       !last || t<last || t-last>Safety::sampleFreshUs ||
+       a<Safety::sensorMinDC || b<Safety::sensorMinDC ||
+       a>=Safety::fastPollCeilingDC || b>=Safety::fastPollCeilingDC || load(latest)>=Safety::fastPollCeilingDC) {
+        budget=0;return Safety::normalPollMs;
     }
-    --budget;inc(fastPauses);return 4;
+    --budget;inc(fastPauses);return Safety::fastPollMs;
 }
 
 // The sampler alone writes the thermal band. A hotter band takes effect
-// immediately. Step down one band after five cool samples with 2 C of margin.
+// immediately. Step down one band only after sustained cooling.
 // This never changes the actual TSENS limit, the acquisition or its cadence.
 static unsigned paceBand,coolCount,paceRises,peakBand,paceTicks,paceLimited,paceSkipped;
-static unsigned tickDivisor(unsigned band) {
-    return band>=4 ? 12u : band==3 ? 6u : band==2 ? 4u : band==1 ? 3u : 2u;
-}
 static void updatePace(unsigned dc) {
-    const unsigned desired=dc>=620 ? 4u : dc>=600 ? 3u : dc>=580 ? 2u : dc>=550 ? 1u : 0u;
+    const unsigned desired=dc>=Safety::display4.fromDC ? 4u : dc>=Safety::display3.fromDC ? 3u :
+                           dc>=Safety::display2.fromDC ? 2u : dc>=Safety::display1.fromDC ? 1u : 0u;
     const unsigned band=load(paceBand);
     if(desired>band) {
         coolCount=0;
@@ -210,9 +220,9 @@ static void updatePace(unsigned dc) {
         set(paceBand,desired);
         return;
     }
-    const unsigned threshold=band==4 ? 620u : band==3 ? 600u : band==2 ? 580u : 550u;
-    if(!band || desired>=band || dc+20>threshold) {coolCount=0;return;}
-    if(++coolCount>=5) {coolCount=0;set(paceBand,band-1);}
+    const unsigned threshold=Safety::displayForBand(band).fromDC;
+    if(!band || desired>=band || dc+Safety::coolMarginDC>threshold) {coolCount=0;return;}
+    if(++coolCount>=Safety::coolSamples) {coolCount=0;set(paceBand,band-1);}
 }
 
 static uint64_t cutoffFor(uint64_t copy) {
@@ -354,7 +364,7 @@ static bool measure(bool log) {
     uint64_t now=start;
     do {
         if (t.rounds) {
-            IOSleep(1);
+            IOSleep(Safety::retrySleepMs);
             now=xhci_now_us();
             if (now>=cutoff() || now-start>=Thermal::windowUs) break;
             t.retry(thermalIO);
@@ -393,7 +403,7 @@ static bool measure(bool log) {
         if(elapsed>load(longestUs))set(longestUs,unsigned(elapsed));
         inc(checks);
     }
-    const bool fatalStop=!ok && (lastHardFault || guardStrikes+1>=3);
+    const bool fatalStop=!ok && (lastHardFault || guardStrikes+1>=Safety::guardFailures);
     if (log || (!ok && (shortCheck || !load(monitoring)))) {
         for (unsigned i=0; i<banks; ++i)
             printf("Thena TSENS%u ver=%x ctrl=%x ready=%u valid=%x max_dC=%u fault=%u format_or_range=%u trdy=%u enabled=%x missing=%x scans=%u\n",
@@ -417,7 +427,7 @@ static bool measure(bool log) {
 static void guard() {
     if (runSeconds && xhci_now_us()>=cutoff()) off("deadline");
     if (!measure(false)) {
-        if (lastHardFault || ++guardStrikes>=3)
+        if (lastHardFault || ++guardStrikes>=Safety::guardFailures)
             off(load(latest)>=limitDC ? "hot" : "sensor-loss",true);
     } else {
         guardStrikes=0;
@@ -427,19 +437,19 @@ static void guard() {
 static void monitor(void *,wait_result_t) {
     for (;;) {
         guard();
-        IOSleep(200);
+        IOSleep(Safety::guardPeriodMs);
     }
 }
 
 using Send=bool (*)(unsigned,const uint8_t *,unsigned);
 
 // Allow the device to settle after SET_POWER(ON), with a fresh thermal
-// check before the next I2C operation. Never issue a sleep or feature write.
+// check before the next I2C operation.
 static bool powerOn(Port p,unsigned &ons) {
     guard();
     if (!bus.powerOrReset(p,ep[p],false)) return false;
     ++ons;
-    IOSleep(60);
+    IOSleep(Safety::powerOnMs);
     guard();
     return true;
 }
@@ -450,9 +460,9 @@ static bool startPort(Port p) {
     // Observe a zero-length reset response, never treat it as an event.
     bool ack=false;
     unsigned n=0;
-    const uint64_t deadline=xhci_now_us()+650000;
-    for (; n<130 && xhci_now_us()<deadline && !bus.broken; ++n) {
-        if (n%20==0) guard();
+    const uint64_t deadline=xhci_now_us()+Safety::resetWindowUs;
+    for (; n<Safety::resetPolls && xhci_now_us()<deadline && !bus.broken; ++n) {
+        if (n%Safety::resetGuardPolls==0) guard();
         bool active=false;
         if (!bus.low(p,active)) break;
         if (active) {
@@ -460,7 +470,7 @@ static bool startPort(Port p) {
             if (!bus.transfer(p,nullptr,0,buf,ep[p].size)) break;
             if (!get16(buf)) { ack=true; break; }
         }
-        IOSleep(5);
+        IOSleep(Safety::resetPollMs);
     }
     printf("Thena HID reset port=%u ack=%u waits=%u stage=%u irq=%x\n",
         unsigned(p),unsigned(ack),n,unsigned(bus.stage),bus.last);
@@ -475,6 +485,13 @@ static bool startPort(Port p) {
     ReportShape shape={};
     bool matches=fetched && shape.check(p,reportBuffer,ep[p].reportLen);
     bool ready=matches && (p!=Keys || powerOn(p,ons));
+    if (ready && p==Pad && !shortCheck) {
+        const bool selected=bus.selectPrecision(shape);
+        // A missing feature or a clean rejection leaves mouse reports valid.
+        ready=!bus.broken;
+        printf("Thena PTP feature=%u selected=%u bus_ok=%u irq=%x\n",
+            unsigned(shape.hasInputMode),unsigned(selected),unsigned(ready),bus.last);
+    }
     printf("Thena HID layout port=%u fetched=%u id1bits=%u id84bits=%u match=%u ons=%u ready=%u stage=%u irq=%x\n",
         unsigned(p),unsigned(fetched),shape.id1,shape.id84,unsigned(matches),ons,unsigned(ready),
         unsigned(bus.stage),bus.last);
@@ -514,8 +531,8 @@ static void hardware() {
 }
 
 static void silence(unsigned i, Send send) {
-    const uint8_t zero[8]={};
-    if (send) (void)send(i,zero,i==Keys ? 8 : 3);
+    const uint8_t zero[sizeof(Output::bytes)]={};
+    if (send) (void)send(i,zero,outputBytes(i));
     decode[i].invalidate();
 }
 static void poll(Send send) {
@@ -528,7 +545,7 @@ static void poll(Send send) {
         if (!bus.low(p,active)) break;
         InputStats &s=inputStats[i];
         inc(s.polls);
-        if (!active) { empty[i]=0; continue; }
+        if (!active) continue;
         inc(s.low);
         uint8_t buf[inputMax]={};
         if (!bus.transfer(p,nullptr,0,buf,ep[i].size)) break;
@@ -546,11 +563,16 @@ static void poll(Send send) {
         if (frame==Invalid || frame==ResetDone) {
             inc(drops);
             silence(i,deliver);
-            if (++failures[i]>=3 || frame==ResetDone) mask &= ~(1u<<i);
-        } else if (frame==NoEvent) {
-            if (++empty[i]>=32) { silence(i,deliver); mask &= ~(1u<<i); }
-        } else {
-            empty[i]=0;
+            // Reset invalidates the verified endpoint configuration. An
+            // invalid packet or a rejected report does not invalidate it.
+            if (frame==ResetDone) mask &= ~(1u<<i);
+        } else if (frame!=NoEvent) {
+            if (frame==Relative) inc(padMouse);
+            if (frame==Precision) {
+                inc(padPrecision);
+                if (decode[i].tracking && (buf[3]>>4)==2) inc(padTwoTips);
+                if (out.bytes[5] || out.bytes[6]) inc(padScroll);
+            }
             inc(reported[i]);
             const bool engaged=activity(p,out);
             if (engaged) {
@@ -565,9 +587,7 @@ static void poll(Send send) {
                 inc(refused[i]);
                 inc(drops);
                 silence(i,deliver);
-                if (++failures[i]>=3) mask &= ~(1u<<i);
             } else {
-                failures[i]=0;
                 if (deliver) {
                     inc(delivered[i]);
                     if (engaged) inc(acceptedActive[i]);
@@ -633,7 +653,7 @@ static void begin() {
     if (kernel_thread_start(monitor,nullptr,&thread)!=KERN_SUCCESS) off("no-monitor");
     set(monitoring,1);
     thread_deallocate(thread);
-    printf("Thena: Replaying 4 GiB Setup Data (~55s) before launchd/GUI. Screen stays still during replay.\n");
+    printf("Thena: Opening Data before launchd. The screen may stay still during initialization.\n");
     ecLaunch();
 }
 } // namespace Thena
@@ -692,12 +712,11 @@ extern "C" unsigned dell_submit_us(void) {
     const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
     const uint64_t action=__atomic_load_n(&lastActionUs,__ATOMIC_ACQUIRE);
     const uint64_t now=xhci_now_us();
-    if(load(stopping) || !last || now<last || now-last>400000)return 200000;
-    const unsigned band=load(paceBand);
-    const bool interactive=action && now>=action && now-action<400000;
-    const unsigned active=(tickDivisor(band)*1000000u+59u)/60u;
-    const unsigned idle=band>=3 ? 200000u : band==2 ? 125000u : band==1 ? 83334u : 66667u;
-    return interactive || active>idle ? active : idle;
+    if(load(stopping) || !last || now<last || now-last>Safety::sampleFreshUs)return Safety::display4.idleUs;
+    const auto band=Safety::displayForBand(load(paceBand));
+    const bool interactive=action && now>=action && now-action<Safety::interactiveUs;
+    const unsigned active=(band.divisor*1000000u+Safety::tickHz-1u)/Safety::tickHz;
+    return interactive || active>band.idleUs ? active : band.idleUs;
 }
 // Keep the optional software VSync hint for clients that register for it.
 // No panel programming, EC, PMIC, fan or clock register access.
@@ -707,10 +726,10 @@ extern "C" unsigned dell_setup_divisor(void) {
     if(shortCheck || !load(monitoring))return 1;
     const uint64_t last=__atomic_load_n(&lastCompleteUs,__ATOMIC_ACQUIRE);
     const uint64_t t=xhci_now_us();
-    const unsigned div=load(stopping) || !last || t<last || t-last>400000 ?
-        12u : tickDivisor(load(paceBand));
+    const unsigned div=load(stopping) || !last || t<last || t-last>Safety::sampleFreshUs ?
+        Safety::display4.divisor : Safety::displayForBand(load(paceBand)).divisor;
     inc(paceTicks);
-    if(div>2)inc(paceLimited);
+    if(div>Safety::displayBase.divisor)inc(paceLimited);
     __atomic_fetch_add(&paceSkipped,div-1,__ATOMIC_RELAXED);
     return div;
 }
@@ -723,10 +742,7 @@ extern "C" unsigned dell_root_interval_us(void) {
     if (shortCheck || !load(monitoring) || load(stopping)) return 0;
     const unsigned a=load(latest), b=load(recent2);
     const unsigned dc=a>b ? a:b;
-    if (dc>=630) return 1000;
-    if (dc>=610) return 500;
-    if (dc>=580) return 250;
-    return 125;
+    return Safety::rootIntervalUs(dc);
 }
 // Preserve the short startup windows. At the end of the setup window
 // collect closer snapshots on the dedicated USB worker, never on the guard.
@@ -785,7 +801,7 @@ struct EcIO : Mmio {
             break;
         case 0x700:
             if (value!=0x22fbu && !validStmpHeader(value) &&
-                !(value>=200u && value<=1050u) && value>0xffu) return false;
+                !(value>=Safety::stmpMinDC && value<=Safety::stmpMaxDC) && value>0xffu) return false;
             break;
         default: return false;
         }
@@ -830,8 +846,9 @@ void ecWorker(void *,wait_result_t) {
         } else {
             bool didTemp=false;
             const unsigned soc=load(latest);
-            if (v.mode==unsigned(EcMode::Active) && !v.stmpDisabled && soc>=50) {
-                const unsigned clamped=soc<200 ? 200 : (soc>1050 ? 1050 : soc);
+            if (v.mode==unsigned(EcMode::Active) && !v.stmpDisabled && soc>=Safety::sensorMinDC) {
+                const unsigned clamped=soc<Safety::stmpMinDC ? Safety::stmpMinDC :
+                    (soc>Safety::stmpMaxDC ? Safety::stmpMaxDC : soc);
                 EcResult tr=bus.sendTemp(clamped);
                 now=xhci_now_us();
                 v.recordTemp(tr,clamped,now);
@@ -844,7 +861,7 @@ void ecWorker(void *,wait_result_t) {
                          ch<=EcBus<EcIO>::stmpAuxLast && !load(stopping) && !v.broken && !stepBusy && !stepBlocked;
                          ++ch) {
                         if (v.auxDisabledMask & (1u<<ch)) continue;
-                        io.delay(1000);
+                        io.delay(Safety::ecFrameGapUs);
                         bus.rearm();
                         EcResult ar=bus.sendTempChannel(ch,auxDC);
                         now=xhci_now_us();
@@ -856,7 +873,7 @@ void ecWorker(void *,wait_result_t) {
             }
             if (!load(stopping) && !v.broken && !stepBusy && !stepBlocked && !v.rfanDisabled) {
                 if (didTemp) {
-                    io.delay(1000);
+                    io.delay(Safety::ecFrameGapUs);
                     bus.rearm();
                 }
                 unsigned bytes=0;
@@ -890,8 +907,8 @@ void ecWorker(void *,wait_result_t) {
             if (n>0 && n<int(sizeof row)) dell_bootlog_row(row,unsigned(n));
             break;
         }
-        // One second from completion, including after a skip. No catch-up burst.
-        do { IOSleep(1000); } while (!load(stopping) && xhci_now_us()-now<1000000);
+        // One period from completion, including after a skip. No catch-up burst.
+        do { IOSleep(Safety::ecPeriodMs); } while (!load(stopping) && xhci_now_us()-now<Safety::ecPeriodUs);
     }
     io.close();
     thread_terminate(current_thread());

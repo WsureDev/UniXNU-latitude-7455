@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "DellInput.h"
+#include "DellSafety.h"
 
 namespace Thena {
 constexpr uint32_t engine = 0x00b80000; // QUP0 SE0, not the EC on SE5
@@ -26,7 +27,7 @@ template<class Io> struct Bus {
     uint32_t inheritedMask, added, m, s, core, twice, disabled, sel, txLevel, rxLevel;
     static constexpr uint32_t cancelCmd=1u<<2, abortCmd=1u<<1; // bit 0 disables the master
     unsigned done, errors, checkedReg[Ports], checkedSize[Ports];
-    unsigned reportReg[Ports];
+    unsigned reportReg[Ports], dataReg[Ports];
     static constexpr uint32_t active = 0x1001, irqErrors = 0x33007e3e;
     static constexpr uint32_t cmd = 0x600, irq = 0x610, clear = 0x618, count = 0x804;
     bool fail(Stage s) { stage = s; broken = true; return false; }
@@ -60,7 +61,7 @@ template<class Io> struct Bus {
         const uint32_t need = 0x7c0;
         added = need & ~vote;
         if (added && !io->write(votes,0x20,vote|added)) return fail(Fault);
-        io->delay(50);
+        io->delay(Safety::clockSettleUs);
         if (!read(ahb,0,m) || !read(ahb,4,s) || !read(ahb,8,core) ||
             !read(ahb,0x18,twice) || !read(functional,4,s0)) return false;
         if ((m|s|core|twice|s0) & 0x80000000u) return false;
@@ -74,7 +75,7 @@ template<class Io> struct Bus {
         uint32_t param;
         if (!rd(0xe28,param)) return false;
         rxDepth=(param>>16)&0xff;
-        if (rxDepth<16 || rxDepth>64) return false;
+        if (rxDepth<Safety::fifoMinWords || rxDepth>Safety::fifoMaxWords) return false;
         stage = Timing;
         if (!rd(0x48,clk) || !rd(0x278,scl) || !rd(0xe1c,inheritedMask)) return false;
         // BIOS 2.17.0 I2C1.CLKD: TCXO 19200 kHz, divider 2, cycle 24,
@@ -82,8 +83,8 @@ template<class Io> struct Bus {
         const unsigned counters=(5u<<20)|(12u<<10)|24u;
         if (!clk && !scl) {
             if (!wr(0x48,0x21) || !wr(0x278,counters)) return false;
-        } else if (!(clk&1) || !((clk>>4)&0xfff) || (scl&1023)<16 ||
-                   ((clk>>4)&0xfff)*(scl&1023)<42) return false;
+        } else if (!(clk&1) || !((clk>>4)&0xfff) || (scl&1023)<Safety::minCycleTicks ||
+                   ((clk>>4)&0xfff)*(scl&1023)<Safety::hidMinSourceTicks) return false;
         stage = Config;
         // Poll master status with the wrapper's master interrupt masked.
         if (!wr(0xe1c,inheritedMask & ~4u) || !wr(0x258,0) ||
@@ -101,10 +102,10 @@ template<class Io> struct Bus {
         if (!broken) {
             uint32_t v;
             if (rd(0x40,v) && (v&1)) {
-                for (unsigned attempt=0; attempt<2 && !broken; ++attempt) {
+                for (unsigned attempt=0; attempt<Safety::recoveryStages && !broken; ++attempt) {
                     if (!wr(0x604,attempt ? abortCmd : cancelCmd)) break;
-                    for (unsigned n=0; n<100; ++n) {
-                        io->delay(10);
+                    for (unsigned n=0; n<Safety::recoveryPolls; ++n) {
+                        io->delay(Safety::pollDelayUs);
                         if (!rd(0x40,v) || !(v&1)) break;
                     }
                     if (!(v&1)) break;
@@ -126,25 +127,62 @@ template<class Io> struct Bus {
         const uint8_t reg[2]={uint8_t(reportReg[p]),uint8_t(reportReg[p]>>8)};
         return exchange(p,reg,2,dst,reportBytes(p));
     }
+    // Only the onboard ELAN's verified Configuration/Input Mode feature.
+    // HID over I2C SET_REPORT (Linux i2c_hid_set_or_send_report). The length
+    // includes its own little-endian word, report ID and the 16-bit mode.
+    // Microsoft PTP resets this selection on host reset or power cycle.
+    bool selectPrecision(const ReportShape &shape) {
+        if (!shape.hasInputMode || !checkedReg[Pad] || !dataReg[Pad]) return false;
+        constexpr uint8_t feature=3, setReport=3, size=sizeof(uint16_t)+1+sizeof(uint16_t);
+        const uint8_t tx[]={
+            uint8_t(checkedReg[Pad]),uint8_t(checkedReg[Pad]>>8),
+            uint8_t((feature<<4)|modeReportId),setReport,
+            uint8_t(dataReg[Pad]),uint8_t(dataReg[Pad]>>8),
+            size,0,modeReportId,precisionMode,0
+        };
+        // SE_HW_PARAM_0.TX_FIFO_DEPTH, in 32-bit words. Only queue the
+        // feature when the whole packet fits in an empty FIFO.
+        uint32_t param, level;
+        if (!rd(0xe24,param) || !rd(0x800,level) ||
+            (level&0x0fffffff) || ((param>>16)&0xff)*sizeof(uint32_t)<sizeof(tx)) return false;
+        return exchange(Pad,tx,sizeof tx,nullptr,0,true);
+    }
 
 private:
-    bool exchange(Port p,const uint8_t *tx,unsigned send,uint8_t *dst,unsigned n) {
+    bool exchange(Port p,const uint8_t *tx,unsigned send,uint8_t *dst,unsigned n,bool optionalMode=false) {
         if (!io || broken || (stage!=Available && stage!=Complete)) return false;
         const uint32_t a = uint32_t(address(p))<<9;
         if (!rd(0x40,state)) return false;
         // We have not submitted a command. Never cancel another owner's work.
         if (state&active) return fail(Busy);
         if (send) {
-            uint32_t word=0;
-            for (unsigned i=0; i<send; ++i) word |= uint32_t(tx[i]) << (8*i);
             if (!wr(0x26c,send) || !wr(cmd,(1u<<27)|a|(n?4:0)) || !wr(0x80c,1)) return false;
             stage=Tx;
-            for (unsigned poll=0; poll<350; ++poll) {
+            for (unsigned poll=0; poll<Safety::hidTxPolls; ++poll) {
                 if (!rd(irq,last)) return false;
                 if (last && !wr(clear,last)) return false;
-                if (last & irqErrors) return stop(BusError);
+                if (last & irqErrors) {
+                    // The optional mode may be NACKed. Only resume mouse
+                    // reads after verified completion, idle engine and empty
+                    // FIFO. Keep existing fault handling on uncertain state.
+                    constexpr uint32_t nack=1u<<10, cmdFailed=1u<<3, cmdDone=1u;
+                    if (optionalMode && (last&nack) && (last&cmdDone) &&
+                        !(last&irqErrors&~(nack|cmdFailed)) && wr(0x80c,0) &&
+                        rd(0x40,state) && !(state&active) &&
+                        rd(0x800,txLevel) && !(txLevel&0x0fffffff)) {
+                        stage=Complete;
+                        return false;
+                    }
+                    return stop(BusError);
+                }
                 if ((last & (1u<<30)) && stage==Tx) {
-                    if (!wr(0x700,word) || !wr(0x80c,0)) return false;
+                    for (unsigned i=0; i<send;) {
+                        uint32_t word=0;
+                        for (unsigned j=0; j<sizeof(word) && i<send; ++j,++i)
+                            word |= uint32_t(tx[i]) << (8*j);
+                        if (!wr(0x700,word)) return false;
+                    }
+                    if (!wr(0x80c,0)) return false;
                     stage=TxDone;
                 }
                 if (last&1) {
@@ -152,7 +190,7 @@ private:
                     stage=Complete;
                     break;
                 }
-                io->delay(10);
+                io->delay(Safety::pollDelayUs);
             }
             if (stage!=Complete) return stop(Timeout);
         }
@@ -162,7 +200,7 @@ private:
             unsigned used=0;
             // The 676-byte report descriptor takes about 15.3 ms at
             // 400 kHz and spans several FIFO fills. Drain it as it arrives.
-            const unsigned budget=n>inputMax ? 4000 : 800;
+            const unsigned budget=n>inputMax ? Safety::hidReportPolls : Safety::hidRxPolls;
             for (unsigned poll=0; poll<budget; ++poll) {
                 if (!rd(irq,last)) return false;
                 if (last && !wr(clear,last)) return false;
@@ -185,7 +223,7 @@ private:
                     stage=Complete;
                     break;
                 }
-                io->delay(10);
+                io->delay(Safety::pollDelayUs);
             }
             if (stage!=Complete) return stop(Timeout);
         }
@@ -198,11 +236,12 @@ public:
         const uint8_t reg[2]={0x20,0};
         ep={};
         if (p>=Ports) return false;
-        checkedSize[p]=checkedReg[p]=reportReg[p]=0;
+        checkedSize[p]=checkedReg[p]=reportReg[p]=dataReg[p]=0;
         if (!transfer(p,reg,2,id,sizeof id) || !ep.accept(p,id,sizeof id)) return false;
         checkedReg[p]=ep.command;
         checkedSize[p]=ep.size;
         reportReg[p]=ep.reportReg;
+        dataReg[p]=ep.dataReg;
         return true;
     }
     bool powerOrReset(Port p, const Endpoint &ep, bool reset) {

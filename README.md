@@ -45,6 +45,39 @@ Hardware status for the new Login path is **NOT RUN**. Collect the
 `Yoga Store: v2`, `NativeUfs: data_state` and `Yoga AKS:` rows from the USB
 snapshot. Report login and persistence across reboot separately.
 
+## ELAN 04f3:32fb pointer and scrolling
+
+The owner reported slow motion on `c93e778`. USB snapshot 4296 recorded
+5,323 pad reports and 5,296 active reports accepted, with zero refusals.
+The old logger discarded every positive interval in unlimited runs. Its zero
+pair count tells us nothing about display latency or pointer gain.
+
+Windows HidP caps on this 7455 show report 0x54 spanning 3,528 × 2,431
+counts across 114.40 × 79.40 mm (unit 0x11, exponent −3 cm). After reset
+the desktop driver checks the configuration collection and TX FIFO before
+requesting [PTP input mode 3](https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/touchpad-configuration-collection)
+via Feature 0x03. This selection is volatile. A missing feature or clean
+rejection leaves the relative mouse path available.
+
+* One finger forwards full signed 16-bit relative motion, about 783 and
+  778 counts per inch respectively. Acceleration is left to macOS. A
+  change of contact set establishes a new origin.
+* Two fingers emit Wheel and AC Pan from their centroid. Both axes retain
+  fractional steps and use the physical span above and the
+  [IOHID default wheel resolution](https://github.com/apple-oss-distributions/IOHIDFamily/blob/main/IOHIDFamily/IOHIDEventService.cpp)
+  of nine steps per inch. The host replay checks whole-pad motion,
+  individual small steps, reordered contacts and physical button release.
+* Check `Thena PTP` and `Thena padmode` for the actual result and report
+  mix. `Thena padtime` measures accepted activity until a changed frame
+  finishes copying. Other animations can contribute to that interval.
+  No key data or contact coordinates are recorded.
+* Existing Dell temperature, sensor and bus safety settings live in
+  `package/yoga-usb/DellSafety.h`. The GUI has no elapsed-time cutoff.
+
+**Hardware status — NOT RUN.** Check tracking at low and high speeds,
+physical click and drag, and both scroll axes. Firmware tap-to-click
+may be unavailable in precision mode. The driver has no tap recognizer.
+
 ## Hardware target
 
 | Component | Dell Latitude 7455 | 与 Yoga Slim 7x 基线的关系 |

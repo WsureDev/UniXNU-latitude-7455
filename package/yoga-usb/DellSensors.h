@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdint.h>
+#include "DellSafety.h"
 
 // Read-only TSENS v2 50-point monitor. Active SoC Tj thermal feed runs on an
-// isolated QUP0 SE5 worker (DellEc.h). The guard provides a bounded backstop:
-// 80.0 C sustained (3 desktop checks = 600 ms, or immediate pre-desktop) and
-// 85.0 C immediate, above Dell TZ98._AC0 (65.85 C) and well below X1E _PSV/_CRT.
+// isolated QUP0 SE5 worker (DellEc.h). Guard policy lives in DellSafety.h.
 namespace Thena {
 constexpr unsigned banks = 4;
 constexpr uint32_t tmBase(unsigned i) { return 0x0c271000 + 0x1000*i; }
 constexpr uint32_t srotBase(unsigned i) { return 0x0c222000 + 0x1000*i; }
-constexpr unsigned limitDC = 800;
-constexpr unsigned emergencyDC = 850;
 
 struct Thermal {
     unsigned version[banks], ctrl[banks], valid[banks], maxDC[banks], trdy, ready;
-    static constexpr unsigned maxRounds=3, windowUs=5000;
+    static constexpr unsigned maxRounds=Safety::scanRounds, windowUs=Safety::scanWindowUs;
     unsigned high, fault, rejected, rounds, reads, peakPoint;
     unsigned quickReads, quickFixed;
     bool immediate;
@@ -69,12 +66,12 @@ private:
                 ++reads;
                 if (!io.read(tmBase(i), 0xa0+4*s, raw)) { fault |= bit; break; }
                 // Desktop monitoring only. If the converter is updating, try
-                // the same word up to twice more before a scheduled retry.
+                // the same word again before a scheduled retry.
                 // Never accept a stable code without VALID. A fault, a valid
                 // high reading or an out-of-range code cannot be retried away.
                 constexpr uint32_t validBit=1u<<21;
                 if (immediate && !(raw & validBit)) {
-                    for (unsigned k=0; k<2; ++k) {
+                    for (unsigned k=0; k<Safety::invalidRereads; ++k) {
                         ++reads;
                         ++quickReads;
                         if (!io.read(tmBase(i),0xa0+4*s,raw)) { fault |= bit; break; }
@@ -85,7 +82,10 @@ private:
                 // VALID and temperature must come from the same word.
                 if (!(raw & validBit)) continue;
                 int dc = decode(raw);
-                if (dc < 50 || dc > 1500) { rejected |= bit; continue; }
+                if (dc < int(Safety::sensorMinDC) || dc > int(Safety::sensorMaxDC)) {
+                    rejected |= bit;
+                    continue;
+                }
                 valid[i] |= 1u<<s;
                 if (unsigned(dc) > maxDC[i]) maxDC[i] = unsigned(dc);
                 if (unsigned(dc)>high) {high=unsigned(dc); peakPoint=16*i+s;}

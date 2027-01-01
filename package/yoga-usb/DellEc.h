@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "DellGeni.h"
+#include "DellSafety.h"
 
 namespace Thena {
 // Dell EC I2C6 on QUP0 SE5 (0x00b94000, slave 0x3b), isolated from SE0 HID.
 // DSDT STMP (0x354db) writes {0xFB, 0x20, id, 0x02, lo, hi} to RB20 in 0.1 C:
-// channel 0x01 (FECI) carries real TSENS SoC Tj (clamped 20.0..105.0 C) and
+// channel 0x01 (FECI) carries real TSENS SoC Tj (clamped per DellSafety.h) and
 // channels 0x02..0x07 (TZ71..TZ76 active on SYNB=0x0A) carry boardTempDC().
 // DSDT RFAN (0x35583) writes {0xFB, 0x22, 0x00} with repeated-start 3-byte
 // read on RB22 and decodes uint16_t((rx[2] << 8) | rx[1]), 0xFFFF sentinel.
@@ -26,7 +27,7 @@ struct EcReport {
     void recordOpenFailure(EcResult result) {
         raw=rpm=valid=received=0;
         if (result==EcResult::Occupied) {
-            if (++busy>=3) broken=1;
+            if (++busy>=Safety::ecBusyCount) broken=1;
             return;
         }
         busy=0;
@@ -35,7 +36,7 @@ struct EcReport {
     }
     void recordTemp(EcResult result,unsigned clampedDC,uint64_t now) {
         if (result==EcResult::Occupied) {
-            if (++busy>=3) broken=1;
+            if (++busy>=Safety::ecBusyCount) broken=1;
             return;
         }
         busy=0;
@@ -46,7 +47,7 @@ struct EcReport {
             lastOkUs=now;
         } else if (result==EcResult::Invalid) {
             ++stmpErr;
-            if (++stmpStreak>=5) {
+            if (++stmpStreak>=Safety::stmpFailures) {
                 stmpDisabled=1;
                 if (rfanDisabled) broken=1;
             }
@@ -58,7 +59,7 @@ struct EcReport {
     void recordAuxTemp(unsigned channel,EcResult result,uint64_t now) {
         if (channel<2u || channel>7u) return;
         if (result==EcResult::Occupied) {
-            if (++busy>=3) broken=1;
+            if (++busy>=Safety::ecBusyCount) broken=1;
             return;
         }
         busy=0;
@@ -66,7 +67,7 @@ struct EcReport {
             auxStreak[channel]=0;
             lastOkUs=now;
         } else if (result==EcResult::Invalid) {
-            if (++auxStreak[channel]>=3) auxDisabledMask|=1u<<channel;
+            if (++auxStreak[channel]>=Safety::auxFailures) auxDisabledMask|=1u<<channel;
         } else {
             ++stmpErr;
             broken=1;
@@ -75,7 +76,7 @@ struct EcReport {
     void record(EcResult result,unsigned bytes,uint64_t now) {
         raw=rpm=valid=received=0;
         if (result==EcResult::Occupied) {
-            if (++busy>=3) broken=1;
+            if (++busy>=Safety::ecBusyCount) broken=1;
             return;
         }
         busy=0;
@@ -87,14 +88,14 @@ struct EcReport {
             lastOkUs=now;
             received=1;
             const unsigned word=decodeFanWord(bytes);
-            if (word!=0xffffu && word<=12000u) {
+            if (word!=0xffffu && word<=Safety::fanMaxRpm) {
                 valid=1;
                 rpm=word;
                 if (word>peak) peak=word;
             }
         } else if (result==EcResult::Invalid) {
             ++err;
-            if (++streak>=5) {
+            if (++streak>=Safety::rfanFailures) {
                 rfanDisabled=1;
                 if (mode!=unsigned(EcMode::Active) || stmpDisabled) broken=1;
             }
@@ -104,7 +105,7 @@ struct EcReport {
         }
     }
     bool fresh(uint64_t now) const {
-        return !broken && received && now>=stamp && now-stamp<=2000000;
+        return !broken && received && now>=stamp && now-stamp<=Safety::fanFreshUs;
     }
 };
 
@@ -170,10 +171,7 @@ template<class Io> struct EcBus {
     static constexpr unsigned stmpPrimaryChannel=0x01u, stmpAuxFirst=0x02u, stmpAuxLast=0x07u;
 
     static constexpr unsigned boardTempDC(unsigned socDC) {
-        if (socDC<=450u) return socDC>330u ? socDC-80u : 250u;
-        if (socDC<600u) return 370u + ((socDC-450u)*5u)/3u;
-        const unsigned high=620u + (socDC-600u)/2u;
-        return high>720u ? 720u : high;
+        return Safety::boardTempDC(socDC);
     }
 
     EcResult stop(const char *why,EcResult kind=EcResult::Fatal) { reason=why; return kind; }
@@ -187,8 +185,9 @@ template<class Io> struct EcBus {
     static bool timing(unsigned clock,unsigned counters) {
         if (!(clock&1) || (clock&~0xfff1u) || (counters&0xc0000000u)) return false;
         const unsigned div=clock>>4, cycle=counters&1023, hi=counters>>20, lo=(counters>>10)&1023;
-        if (!div || hi<3 || lo<5 || cycle<16 || hi+lo+2>cycle ||
-            div*cycle<174 || div*cycle>214) return false;
+        if (!div || hi<Safety::ecMinHighTicks || lo<Safety::ecMinLowTicks ||
+            cycle<Safety::minCycleTicks || hi+lo+Safety::ecOverheadTicks>cycle ||
+            div*cycle<Safety::ecMinSourceTicks || div*cycle>Safety::ecMaxSourceTicks) return false;
         // Admit Dell DSDT I2C6.CLKD (7/26/10/11), Linux 19.2 MHz (7/26/10/12),
         // and the two 24-cycle 100 kHz tuples. Reject 400 kHz profiles.
         return (div==7 && cycle==26 && hi==10 && (lo==11 || lo==12)) ||
@@ -214,7 +213,7 @@ template<class Io> struct EcBus {
         if (missingVote) {
             if (!io->write(votes,0x20,vote|missingVote)) return stop("mmio");
             added|=missingVote;
-            io->delay(50);
+            io->delay(Safety::clockSettleUs);
             if (!io->read(votes,0x20,vote)) return stop("mmio");
         }
         unsigned m,s,c,x;
@@ -237,7 +236,8 @@ template<class Io> struct EcBus {
         // GENI >=3.10 has an eight-bit depth field.
         txDepth=(tx>>16)&255; rxDepth=(rx>>16)&255;
         if (!quietIrq(irq) || !rd(0x614,mask) || !rd(0xe1c,wrapper)) return stop("mmio");
-        if (txDepth<16 || txDepth>64 || rxDepth<16 || rxDepth>64) return stop("depth",EcResult::Blocked);
+        if (txDepth<Safety::fifoMinWords || txDepth>Safety::fifoMaxWords ||
+            rxDepth<Safety::fifoMinWords || rxDepth>Safety::fifoMaxWords) return stop("depth",EcResult::Blocked);
         if (irq & ~rxBenign) return stop("irq",EcResult::Blocked);
         if (!clk && !scl) {
             if (!io->write(ecEngine,0x48,dsdtClk) || !io->write(ecEngine,0x278,dsdtScl))
@@ -291,7 +291,7 @@ template<class Io> struct EcBus {
         for (unsigned n=0;n<limit;++n) {
             if (!rd(0x40,state)) return false;
             if (!(state&active)) return true;
-            io->delay(10);
+            io->delay(Safety::pollDelayUs);
         }
         return false;
     }
@@ -299,7 +299,7 @@ template<class Io> struct EcBus {
         // Require both sequencers and both FIFOs idle, with M_CMD_DONE and all
         // error/control bits clear. QUPv3 GENI I2C RX can hold benign rxBenign
         // status bits after 0x618 clear until the next master command starts.
-        for (unsigned i=0;i<32;++i) {
+        for (unsigned i=0;i<Safety::ecDrainPolls;++i) {
             bool free;
             unsigned pending;
             if (!idle(free) || !rd(0x610,pending)) return false;
@@ -308,7 +308,7 @@ template<class Io> struct EcBus {
                 if (pending && !ack(pending)) return false;
                 return true;
             }
-            io->delay(10);
+            io->delay(Safety::pollDelayUs);
         }
         return false;
     }
@@ -317,14 +317,14 @@ template<class Io> struct EcBus {
         unsigned pending;
         if (!rd(0x610,pending) || (pending&2u)) return false; // overrun: ownership ambiguous
         lastIrq|=pending;
-        for (unsigned attempt=0;attempt<2;++attempt) {
+        for (unsigned attempt=0;attempt<Safety::recoveryStages;++attempt) {
             bool running;
             if (!ownerActive(running)) return false;
             if (!running) break;
             const unsigned op=attempt ? abortCmd : cancelCmd;
             if (!io->write(ecEngine,0x604,op)) return false;
             controls|=op;
-            if (waitInactive(100)) break;
+            if (waitInactive(Safety::recoveryPolls)) break;
         }
         // Only discard the bounded response from our RX. No speculative
         // dequeues on TX or after a master that could not be stopped.
@@ -359,14 +359,14 @@ template<class Io> struct EcBus {
         if (!io->write(ecEngine,0x26c,6) || !io->write(ecEngine,0x600,command)) return stop("mmio");
         issued=command;
         if (!pushTx(payload,6)) return stop("mmio");
-        for (unsigned n=0;n<500;++n) {
+        for (unsigned n=0;n<Safety::ecPhasePolls;++n) {
             unsigned event;
             if (!rd(0x610,event)) return stop("mmio");
             lastIrq|=event;
             if ((event&(errors&~(nack|failure))) || ((event&failure) && !(event&nack)))
                 return stop("bus");
             if (event&nack) return stop("nack",EcResult::Invalid);
-            if (!(event&done)) { io->delay(10); continue; }
+            if (!(event&done)) { io->delay(Safety::pollDelayUs); continue; }
             if (!ack(event)) return stop("mmio");
             if (!finish()) return stop("drain");
             return EcResult::Sample;
@@ -375,7 +375,8 @@ template<class Io> struct EcBus {
     }
     EcResult sendTempChannel(unsigned channel,unsigned tempDC) {
         issued=lastIrq=controls=0;
-        if (channel<stmpPrimaryChannel || channel>stmpAuxLast || tempDC<200 || tempDC>1050)
+        if (channel<stmpPrimaryChannel || channel>stmpAuxLast ||
+            tempDC<Safety::stmpMinDC || tempDC>Safety::stmpMaxDC)
             return stop("range",EcResult::Invalid);
         if (!armed) return stop("closed");
         armed=false;
@@ -402,19 +403,19 @@ template<class Io> struct EcBus {
             const uint8_t req[3]={0xfbu,0x22u,0x00u};
             if (!pushTx(req,3)) return stop("mmio");
         }
-        for (unsigned n=0;n<500;++n) {
+        for (unsigned n=0;n<Safety::ecPhasePolls;++n) {
             unsigned event;
             if (!rd(0x610,event)) return stop("mmio");
             lastIrq|=event;
             if ((event&(errors&~(nack|failure))) || ((event&failure) && !(event&nack)))
                 return stop("bus");
             if (event&nack) return stop("nack",EcResult::Invalid);
-            if (!(event&done)) { io->delay(10); continue; }
+            if (!(event&done)) { io->delay(Safety::pollDelayUs); continue; }
             if (!read) {
                 // STOP_STRETCH holds the combined transfer open. No full
                 // idle check here and no delay for the secondary sequencer.
                 unsigned tx;
-                if (!ack(event) || !waitInactive(16) || !rd(0x800,tx) || (tx&0xfffffff))
+                if (!ack(event) || !waitInactive(Safety::ecStretchPolls) || !rd(0x800,tx) || (tx&0xfffffff))
                     return stop("tx");
                 return EcResult::Sample;
             }

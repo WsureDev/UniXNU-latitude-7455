@@ -142,7 +142,9 @@ static void cadenceChecks() {
     std::puts("PASS actual completed heads, retry, cancellation, target freeze, late/busy timer, PM, error and independent admission counts");
 }
 static void rates() {
-    for(unsigned interval : {33334u,50000u,66667u,83334u,100000u,125000u,200000u}) {
+    // Also ask for four presentations per second, beyond the slowest
+    // current thermal band, to detect clipping inside the queue.
+    for(unsigned interval : {33334u,50000u,66667u,83334u,100000u,125000u,200000u,1000000u/4}) {
         Frame d;OriginalLegacySwapRequest a;d.head=&a;
         slotRequest=interval;now=1000000000;
         unsigned rejected=0;

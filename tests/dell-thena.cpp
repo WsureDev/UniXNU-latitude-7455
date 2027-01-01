@@ -11,7 +11,7 @@ static void put16(uint8_t *p,unsigned v) { p[0]=uint8_t(v); p[1]=uint8_t(v>>8); 
 static void desc(uint8_t *b,Port p) {
     put16(b,30); put16(b+2,256); put16(b+4,reportBytes(p)); put16(b+6,0x21);
     put16(b+8,0x22); put16(b+10,p==Keys?11:31); put16(b+16,0x24);
-    put16(b+20,p==Keys?0x6243:0x4f3); put16(b+22,p==Keys?0:0x32fb);
+    put16(b+18,0x25); put16(b+20,p==Keys?0x6243:0x4f3); put16(b+22,p==Keys?0:0x32fb);
 }
 // Synthetic short items of the measured lengths, never device bytes.
 static void reportFixture(uint8_t *d, Port p) {
@@ -19,7 +19,12 @@ static void reportFixture(uint8_t *d, Port p) {
     const uint8_t pad[]={0xa4,0x85,84,0x95,28,0x81,2,0xb4};
     unsigned pos=sizeof top;
     memcpy(d,top,pos);
-    if (p==Pad) { memcpy(d+pos,pad,sizeof pad); pos+=sizeof pad; }
+    if (p==Pad) {
+        memcpy(d+pos,pad,sizeof pad); pos+=sizeof pad;
+        const uint8_t config[]={0xc0,0x05,0x0d,0x09,0x0e,0xa1,1,0x85,3,
+            0x09,0x52,0x15,0,0x25,10,0x75,16,0x95,1,0xb1,2,0x04};
+        memcpy(d+pos,config,sizeof config); pos+=sizeof config;
+    }
     d[pos++]=0x0a;d[pos++]=1;d[pos++]=0;
     while (pos+1<reportBytes(p)) { d[pos++]=0x09;d[pos++]=1; }
     assert(pos+1==reportBytes(p));
@@ -132,6 +137,8 @@ static void sensors() {
 struct Model {
     unsigned problem=0, op=0, selected=0, n=0, pop=0, writes=0, sends=0, polls=0, clock=0;
     unsigned cancels=0, aborts=0;
+    unsigned txBytes=0, modeWords=0, txDepth=16;
+    bool nackMode=false;
     bool fed=false, configured=false;
     bool board401=false, alias=false;
     unsigned failLayout=0, ons[2]={}, resets[2]={}, layouts[2]={};
@@ -162,12 +169,14 @@ struct Model {
                     (sends && ((problem==13 && !cancels) || (problem==14 && !aborts) || problem==16))) v=1;
                 break;
             case 0xe28:v=(problem==6?2:16)<<16;break;
+            case 0xe24:v=txDepth<<16;break;
             case 0x48: v=0x21;break;
             case 0x278:v=problem==7?1:0x503018;break;
             case 0x610:
                 if (problem==8 || problem>=13) v=0;
                 else if (problem==9) v=0x401;
                 else if (op==1 && !fed) v=1u<<30;
+                else if (op==1 && txBytes==11 && nackMode) v=0x409;
                 else if (op==2 && n>inputMax && failLayout==1) v=0x401;
                 else if (op==2 && n>inputMax && failLayout==2) v=0;
                 else if (op==2 && n>inputMax && n-pop>32 && failLayout!=3) v=1u<<26;
@@ -197,6 +206,7 @@ struct Model {
             else { assert(v==2 && !aborts); ++aborts; }
         }
         if (r==0x270) n=v;
+        if (r==0x26c) txBytes=v;
         if (r==0x600) {
             op=v>>27; selected=(v>>9)&0x7f;fed=false;
             assert(selected==5 || selected==0x2c);
@@ -214,6 +224,12 @@ struct Model {
         }
         if (r==0x700) {
             assert(op==1);
+            if (txBytes==11) {
+                const uint32_t expected[]={0x03330024u,0x00050025u,0x00000303u};
+                assert(selected==0x2c && modeWords<3 && v==expected[modeWords]);
+                fed=++modeWords==3;
+                return true;
+            }
             assert(v==0x20 || v==0x21 || v==0x08000024 || v==0x01000024);
             Port p=selected==5?Keys:Pad;
             if (v==0x08000024) ++ons[p];
@@ -270,6 +286,20 @@ static void layoutTests() {
         assert(link.readReport(p,report) && m.pop==len);
         ReportShape s={};
         assert(s.check(p,report,len) && s.id1==64 && s.id84==(p==Pad?224u:0u));
+        assert(s.hasInputMode==(p==Pad));
+        assert(link.selectPrecision(s)==(p==Pad));
+        assert(m.modeWords==(p==Pad?3u:0u));
+        if (p==Pad) {
+            m.txDepth=2;
+            assert(!link.selectPrecision(s) && !link.broken && m.modeWords==3);
+            m.txDepth=16;m.modeWords=0;m.nackMode=true;
+            assert(!link.selectPrecision(s) && !link.broken && m.modeWords==3);
+            uint8_t read[31]={};
+            assert(link.transfer(Pad,nullptr,0,read,sizeof read));
+            report[32]=0x53; // Different usage in the same collection.
+            assert(s.check(p,report,len) && !s.hasInputMode && !link.selectPrecision(s));
+            report[32]=0x52;
+        }
         for (unsigned n=0;n<len;++n) assert(!s.check(p,report,n));
         for (unsigned bad : {0xfeu,0xb4u,0xa4u,0x85u,0x07u}) {
             report[len-1]=uint8_t(bad);
@@ -280,6 +310,18 @@ static void layoutTests() {
         report[11]=0;assert(!s.check(p,report,len));
         report[11]=3;assert(s.check(p,report,len)==(p==Pad));
         report[11]=8;report[7]=0;assert(!s.check(p,report,len));
+        // Fill all available padding with balanced PUSH/POP. Nesting
+        // capacity follows the descriptor length, including on the pad.
+        reportFixture(report,p);
+        unsigned end=len-1, begin=end;
+        while (begin>=2 && report[begin-2]==0x09 && report[begin-1]==1) begin-=2;
+        const unsigned pairs=(end-begin)/2;
+        assert(pairs>4);
+        memset(report+begin,0xa4,pairs);
+        memset(report+begin+pairs,0xb4,pairs);
+        assert(s.check(p,report,len));
+        report[end-1]=0xa4;
+        assert(!s.check(p,report,len));
         memset(report,0xa4,len);assert(!s.check(p,report,len));
         uint8_t d[30]={};
         for (unsigned reg : {0u,0x20u,0x22u,0x24u,0xffffu}) {
@@ -312,14 +354,40 @@ static void packets() {
     memset(k+3,0,8); assert(t.convert(Keys,k,11,o)==Keyboard && !o.bytes[2]);
     k[6]=254; assert(t.convert(Keys,k,11,o)==Invalid && !o.count);
     uint8_t m[31]={11,0,1,3,0x81,0x7f};
-    assert(t.convert(Pad,m,31,o)==Relative && o.count==3 && o.bytes[0]==3 && o.bytes[1]==129 && o.bytes[2]==127);
+    assert(t.convert(Pad,m,31,o)==Relative && o.count==pointerBytes && o.bytes[0]==3);
+    assert(get16(o.bytes+1)==uint16_t(-127) && get16(o.bytes+3)==127);
+    m[4]=0x80;
+    assert(t.convert(Pad,m,31,o)==Relative && get16(o.bytes+1)==uint16_t(-128));
     m[0]=31;m[2]=84;m[3]=17;m[6]=0x13;
     put16(m+7,1400);put16(m+9,1300);
     assert(t.convert(Pad,m,31,o)==Precision && o.bytes[0]==1 && o.bytes[1]==0);
     put16(m+7,1403);put16(m+9,1298);
-    assert(t.convert(Pad,m,31,o)==Precision && o.bytes[1]==3 && o.bytes[2]==254);
+    assert(t.convert(Pad,m,31,o)==Precision && get16(o.bytes+1)==3 && get16(o.bytes+3)==uint16_t(-2));
+    put16(m+7,0);put16(m+9,2431);
+    assert(t.convert(Pad,m,31,o)==Precision && get16(o.bytes+1)==uint16_t(-1403) && get16(o.bytes+3)==1133);
     m[6]=0x23; put16(m+7,3400);
     assert(t.convert(Pad,m,31,o)==Precision && !o.bytes[1]);
+    m[3]=33; m[11]=0x13;
+    put16(m+7,0);put16(m+9,0);
+    assert(t.convert(Pad,m,31,o)==Precision && o.bytes[0]==1 && !o.bytes[5] && !o.bytes[6]);
+    // Small movements must contribute even when each is under a wheel unit.
+    int vertical=0,horizontal=0;
+    for (unsigned step=1;step<=3528;++step) {
+        m[6]=(step&1)?0x13:0x23; m[11]=(step&1)?0x23:0x13;
+        put16(m+7,step); put16(m+12,step);
+        put16(m+9,step*2431/3528);put16(m+14,step*2431/3528);
+        assert(t.convert(Pad,m,31,o)==Precision && !get16(o.bytes+1) && !get16(o.bytes+3));
+        vertical+=int8_t(o.bytes[5]); horizontal+=int8_t(o.bytes[6]);
+    }
+    assert(vertical==-(7940*9/2540) && horizontal==11440*9/2540);
+    m[6]=0x33; put16(m+7,0);
+    assert(t.convert(Pad,m,31,o)==Precision && !o.bytes[5] && !o.bytes[6] && !t.remX && !t.remY);
+    m[6]=m[11];
+    assert(t.convert(Pad,m,31,o)==Precision && !t.tracking);
+    m[6]=0x32;
+    assert(t.convert(Pad,m,31,o)==Precision && !t.tracking);
+    m[3]=16; m[6]=0x33; m[11]=0;
+    assert(t.convert(Pad,m,31,o)==Precision && !get16(o.bytes+1) && !get16(o.bytes+3) && !o.bytes[0]);
     m[3]=0; assert(t.convert(Pad,m,31,o)==Precision && !o.bytes[0] && !t.tracking);
     m[3]=16;m[6]=3;put16(m+7,3529);assert(t.convert(Pad,m,31,o)==Invalid);
     for (unsigned i=0;i<31;++i) assert(t.convert(Pad,m,i,o)==Invalid);

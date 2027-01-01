@@ -158,7 +158,8 @@ struct DellPresentClock {
     template<class Timer>
     bool defer(Timer *timer,uint64_t now,uint64_t mach,unsigned epoch,unsigned period) {
         if(!timer || !period) {reset();return false;}
-        if(period>200000)period=200000;
+        // Preserve the sampler's requested interval. A second ceiling here
+        // would override slower thermal bands and hide the actual request.
         if(generation!=epoch || now<admittedUs || (heldUs && now<heldUs))reset();
         generation=epoch;
         const uint64_t elapsed=now-admittedUs;

@@ -128,6 +128,7 @@ procedure = [
     "Confirm console text renders through the GOP extent at the first boot."
 ]
 findings = [
+    "The submit queue now preserves the requested thermal interval without a second ceiling. The display fixture also checks four admissions per second at 250000 us. This does not change a current band or establish a hardware refresh rate.",
     "691d9f9. First copy at 61106 ms, 53099 ms recorded after that. Of 532 XR10 passes, 403 were partial and 128 unchanged. No optional VSync timer callbacks. A final 1.017 s interval included 41 passes without new active input.",
     "d305380. Pace eligible queue admissions while preserving the first GPU target across callbacks. Revalidate the head. No new panel programming.",
     "8e97d4c reached language or region selection. The first GOP copy was logged at 52980 ms, leaving 58736 ms of recorded post-copy time. 531 shared references in 540 mappings, no recorded copy faults.",
@@ -192,6 +193,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "The independent V2 Windows allocator passed simulated fragmented placement, insufficient-space, password-mismatch, cleanup and reuse tests. Read-only preflight found the original V1 at LCN 262144 with 797294 slots and the journal with 119031 records. The root read interval policy was moved into DellSafety.h with its existing values.",
     "Snapshot 4296 on c93e778 reached loginwindow after Setup Assistant. Data role repair and late publication both ran. The local administrator record and home exist but ShadowHashData is absent. OpenDirectory reported failed AKS verifier creation (0xe00002c7) then ODRecordChangePassword failed. Desktop authentication and independent V2 Login store remain unverified.",
     "Snapshot 3632 on b0b1e8f (675.17 s, 52.7 C peak, 665/665 7-channel STMP updates) proved that persisting on-disk APSB apfs_role=0x0040 on a non-volume-group split-container Data mount causes Sandbox.kext _syscall_enable_root_translation (VNOP_IOCTL 0x40024a6c) to leave _is_root_translation_enabled=0 while _hook_mount_notify_mount flips __is_data_volume_mounted=1, stalling launchd synchronous cache-tag (pid 98 BootCacheControl tag) before WindowServer; disassembly of APFSVolumeRole (APFS.framework), +[ADMSystem _dataVolumeForSystemMountedAtPath:error:], storagekitd and BLRoleForAPFSVolumeDev proved userspace reads IORegistry AppleAPFSVolume RoleValue=0x0040 and Role=(Data) rather than fsctl, so heal on-disk Data apfs_role 0x0040 -> 0x0000 in YogaDataStore::open() and publish Role/RoleValue in IORegistry on post-early-boot diskarbitrationd/GUI exec.",
     "Snapshot 3361 on ba3a440 resumed 758137 pages in 637 ms at 54.6 C steady-state, executed built-in unixnu-absentd (pid 335, TrustCache status 0) to clear AccessibilitySetup, offline HowDoYouConnect, CloudConfiguration/DEP and Data & Privacy (cleanly committing xid=1943, 759529 pages), and captured Setup Assistant-2026-12-29-171755.ips + unified logarchive proving SIGTRAP (brk #1 at Setup Assistant + 0x13e3d0, loginwindow 60 s restart) when ADMSystem.current()!.hasInstallUser() force-unwraps nil because +[ADMSystem _dataVolumeForSystemMountedAtPath:error:] checks APFSVolumeRole(/dev/disk5s1) == 0x0040 (APFS_VOL_ROLE_DATA) while make-macos-data-seed.py left apfs_superblock_t.apfs_role == 0x0000; idempotently upgrade active-checkpoint Data APSB apfs_role 0x0000 -> 0x0040 with Fletcher-64 in YogaDataStore::open() before IOKit media publication.",
@@ -291,6 +293,7 @@ procedure = [
     "Build the GPU addon with tools/build-yoga-gpu-addon-ci.py and package kernel.macho.gpuaddon with the corresponding owner trust cache."
 ]
 findings = [
+    "The shared USB transport changes in f5d4fed affect Data readiness and selection of the V2 overlay. No Adreno binding or GPU clock was changed. Check the first changed frame relative to actual Data readiness on the next boot.",
     "Snapshots 3138 (19f7ade, 18450 XR10 frames over 2201 s) and 3361 (ba3a440, clean userspace reboot via YogaPlatform PE_halt_restart) confirmed uninterrupted Adreno X1-85 NativeMetal rendering alongside YogaDataStore and PSCI halt/restart.",
     "Snapshot 1807 on f0a798f brought up Adreno X1-85 at 63.16 s and AGXAccelerator at 67.35 s after Data replay, rendering 2556 XR10 Language Chooser frames with 0 WindowServer exits, 18 keyboard events and 954 touchpad reports.",
     "Snapshot 1597 on 099c7a2 showed that 54.96 s persistent Data replay delayed YogaAdrenoPlatform, IOSurfaceRoot and NativeLegacyDisplay registration to 62.45 s past the one-shot report==2 (11.36 s) trigger, leaving AGXAccelerator unpublished while WindowServer aborted every 30.4 s. Retry yoga_gpu_cx_probe() on each sampler tick from report>=2 until platform, IOSurfaceRoot and IOMobileFramebuffer are registered.",
@@ -367,17 +370,18 @@ evidence = []
 id = "input"
 status = "host-verified"
 components = []
-paths = ["package/yoga-usb/DellInput.h", "package/yoga-usb/DellGeni.h", "package/yoga-usb/DellBench.cpp", "package/yoga-usb/DellHid.cpp", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "tests/dell-*"]
+paths = ["package/yoga-usb/DellSafety.h", "package/yoga-usb/DellInput.h", "package/yoga-usb/DellGeni.h", "package/yoga-usb/DellBench.cpp", "package/yoga-usb/DellHid.cpp", "package/yoga-usb/YogaDisplay.cpp", "scripts/build-yoga-display.py", "tests/dell-*"]
 inputs = [
     "HID-over-I2C keyboard at i2c0 0x5 (descriptor register 0x20) and touchpad at i2c0 0x2c (descriptor register 0x20); touchscreen at i2c8 physical address 0x34, VID:PID 1FD2:B011."
 ]
 configuration = [
-    "QUP0 SE0, HID register 0x20, active-low TLMM67 and TLMM3. The bounded driver exposes a keyboard and a relative pointer. The short check does not register either device in macOS."
+    "QUP0 SE0, HID register 0x20, active-low TLMM67 and TLMM3. The desktop driver exposes a keyboard and a 16-bit relative pointer with Wheel and AC Pan. It requests volatile Precision Touchpad mode after descriptor checks. The short check does not register either device in macOS."
 ]
 procedure = [
-    "During a supervised d305380 Setup boot record the response of built-in controls, any retained selection, last page and LED behavior."
+    "Check Thena PTP and padmode after boot. Test slow and rapid one-finger motion, physical click and drag, and vertical and horizontal two-finger scrolling. Record actual pointer response separately from padtime."
 ]
 findings = [
+    "Snapshot 4296 on c93e778 recorded 5323 pad reports, 5296 active and accepted, no refusals. Unlimited runs incorrectly discarded positive padtime intervals. Windows HidP report 0x54 spans 3528 by 2431 counts across 114.40 by 79.40 mm. Mode selection and scroll response on the new driver await a device test.",
     "Removed artificial 180 s / 900 s DellBench desktop runtime cutoffs while keeping 80 C / 85 C TSENS thermal protection; Snapshots 3138 (19f7ade, 36m41s) and 3361 (ba3a440) verified continuous QTEC0001 keyboard and DELL04F3 touchpad interaction through Setup Assistant.",
     "691d9f9. 7 active keyboard and 609 pad reports were accepted after first copy without drops or refusals. 33 of 35 grouped activity-to-paint intervals took at least 66 ms. Perceived latency remains unmeasured.",
     "d305380. Accepted activity selects a faster cadence target for 400 ms. Tests cover interactive and idle intervals. No change to HID decoding.",
@@ -406,6 +410,7 @@ next_action = [
     "Compare post-copy counts and activity windows with actual submission holds and perceived response."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "c93e778c95b7402eea60d1eb985c5df72cc457de", command = "Owner report, Windows HidP caps and CRC-verified USB-C snapshot 4296 on 2027-01-01", result = "Slow tracking despite 5296 accepted activities and no refusals. No reliable timing pairs or report mode breakdown on this build." },
     { kind = "device", reference = "README.md", revision = "691d9f945903c75a489e41f1dfea718bd7fcd34c", command = "Owner report on 2026-12-29, pinned Windows receipt and CRC-verified USB snapshots 1109 and 1110", result = "7 active keyboard and 609 pad reports were accepted after first copy without drops or refusals. 33 of 35 grouped activity-to-paint intervals took at least 66 ms. Perceived latency remains unmeasured." },
     { kind = "host", reference = "README.md", revision = "d305380262f17511d9fc0c88d64f9211f7eb2e11", command = "Local MM1 build, NAS and MM1 host tests, Windows simulation and read-only preflight", result = "Accepted activity selects a faster cadence target for 400 ms. Tests cover interactive and idle intervals. No change to HID decoding." },
     { kind = "device", reference = "README.md", revision = "8e97d4c8389f5478c3b6abb0f13cecdab39911f2", command = "Owner report on 2026-12-29, local update receipt and CRC-verified USB slots 986 and 987", result = "47 measured groups from first accepted pad activity to a later changed copy, 44 at least 66 ms. These aggregates do not measure cursor latency." },
@@ -492,7 +497,7 @@ evidence = []
 id = "power"
 status = "planned"
 components = []
-paths = ["package/yoga-usb/YogaTelemetry.h", "package/yoga-usb/YogaUsbTransport.cpp", "package/yoga-usb/DellSensors.h", "package/yoga-usb/DellBench.cpp", "tests/dell-*", "tests/ec-worker.cpp", "package/*Power*"]
+paths = ["package/yoga-usb/DellSafety.h", "package/yoga-usb/DellEc.h", "package/yoga-usb/YogaTelemetry.h", "package/yoga-usb/YogaUsbTransport.cpp", "package/yoga-usb/DellSensors.h", "package/yoga-usb/DellBench.cpp", "tests/dell-*", "tests/ec-worker.cpp", "package/*Power*"]
 inputs = [
     "Battery and charging managed through pmic-glink and the ADSP; USB-C PD observed at 29-32 W on both ports in the field notes."
 ]
@@ -503,6 +508,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "DellSafety.h now records the inherited TSENS, EC and bus guards with units and associated polling intervals. Existing 80 C sustained and 85 C emergency thresholds are unchanged. These are software policy values, not hardware measurements.",
     "Snapshot 1597 on 099c7a2 ran the full 180.1 s pre-picture window without thermal power-off (peak 72.5 C across 910 checks, settling at 65.8..66.6 C, durable Thena deadline). Real silicon SE5 (pins=7/7, vote=0x8102afd0, s5=0x4000, parent=0x100001, proto=0x303, clk=0x71, scl=0xa02c1a, en=0x33c0007e, e1c=0, depth=16/32, 4x8) ACKed STMP(0x01, 459) (stmp_ok=1) before RFAN(0) stopped on residual RX IRQ 0x08000081 with state=0.",
     "Snapshot 2031 on 8dc27b3 verified 7-channel STMP(0x01..0x07) active cooling across 291.4 s (1418 TSENS checks): 278/278 STMP sweeps and 278/278 RFAN(0) reads succeeded with 0 errors, RFAN(0) switched from 0xFFFFFF to raw=000001 (valid=1) at 9.34 s, peak TSENS never exceeded 65.8 C (0 near-limit checks vs 84.8 C thermal shutdown on f0a798f), and SoC Tj cooled to 54.7 C by 288.8 s. Clicking Shut Down in Setup Assistant timed out after 30 s at IOPlatformExpert.cpp:884 because PE_halt_restart was null; wire PE_halt_restart to flush USB logs and issue PSCI SYSTEM_OFF / SYSTEM_RESET.",
     "Snapshot 1807 on f0a798f completed 211/211 STMP(0x01) writes and 211/211 RFAN(0) reads. The owner observed no fan spin through 84.8 C. RFAN(0) stayed 0xFFFF, which the driver treats as an invalid RPM reading.",
@@ -584,6 +590,7 @@ procedure = [
     "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "The f5d4fed snapshot path captures AKS selector status and aggregate counts without recording credentials. The obsolete 15 minute GUI notice was removed. Thena padmode counts mouse, precision, two-tip and scroll frames separately. Thena padtime accepts nonzero intervals on unlimited runs and uses 64-bit durations.",
     "Snapshot 2253 on fff8a2c confirmed selector 84 kIOReturnUnsupportedMode allowed Setup Assistant UI initialization to proceed continuously across 3040 XR10 frames (188 keyboard / 776 touchpad reports, 66.2 C peak -> 56.3 C with 254/254 7-channel STMP sweeps); disable the 180 s / 900 s artificial bench deadline while preserving 80 C / 85 C thermal and sensor-loss shutdowns.",
     "Snapshot 2031 on 8dc27b3 and arm64e disassembly of Setup Assistant.app (-[MacBuddyAppDelegate init] 0x10000b4e8..0x10000b62c, aks_fv_sidp_status 0x1001a8c2c) plus applekeystored (0x100004ae0) showed that AppleKeyStoreUserClient selector 84 (0x54) must answer kIOReturnUnsupportedMode (0xe00002e6) rather than kIOReturnUnsupported (0xe00002c7) when no SEP is present, preventing showSecurityRepairAlert (NO_OWNERS_ALERT_TITLE).",
     "691d9f9. Verified slots 1109 and 1110 belong to trial 988. No panic flag, one WindowServer start and no recorded exit. A running status cannot establish the shutdown cause.",

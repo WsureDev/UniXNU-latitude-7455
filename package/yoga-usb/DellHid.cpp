@@ -73,8 +73,8 @@ public:
         return false;
     }
     bool submit(const uint8_t *p,unsigned n) {
-        if (!gate || !p || n!=(isPad?3u:8u)) return false;
-        uint8_t local[8]={};
+        if (!gate || !p || n!=Thena::outputBytes(isPad ? Thena::Pad : Thena::Keys)) return false;
+        uint8_t local[sizeof(Thena::Output::bytes)]={};
         memcpy(local,p,n);
         return gate->runAction(&DellThenaHID::deliver,local,reinterpret_cast<void *>(uintptr_t(n)))==kIOReturnSuccess;
     }
@@ -106,7 +106,9 @@ unsigned attachInput() {
         true,false,kOSKextExcludeNone,kOSKextExcludeNone,nullptr);
     dell_hid_checkpoint(Thena::Resource);
     auto *match=IOService::serviceMatching("IOHIDResource");
-    auto *resource=match ? IOService::waitForMatchingService(match,5000000000ULL) : nullptr;
+    // This dedicated worker can wait until publication. A slow boot must
+    // not disable both input devices before IOHIDResource is available.
+    auto *resource=match ? IOService::waitForMatchingService(match) : nullptr;
     OSSafeReleaseNULL(match);
     IOLog("Thena IOHIDEventDriver load=%x resource=%u\n",unsigned(event),unsigned(resource!=nullptr));
     if (!resource) return 0;

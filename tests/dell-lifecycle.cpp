@@ -190,11 +190,11 @@ static void ecLaunch() {}
 #include "ThenaFixture.inc"
 
 static bool accept(unsigned port,const uint8_t *b,unsigned n) {
-    assert((port==0 && n==8 && b[2]==7) || (port==1 && n==3 && b[1]==3));
+    assert((port==0 && n==8 && b[2]==7) || (port==1 && n==pointerBytes && get16(b+1)==3));
     return true;
 }
 static bool submitUI(unsigned port,const uint8_t *b,unsigned n) {
-    assert(port<2 && n==(port==0 ? 8u:3u) && b);
+    assert(port<2 && n==outputBytes(port) && b);
     ++submitted[port];
     if (scenario==54 && !port && submitted[port]==1) return false;
     return true;
@@ -239,7 +239,7 @@ static void exerciseDesktop() {
         assert(load(delivered[0])==52 && load(delivered[1])==39);
         assert(trace.find("polls=571/571 low=52/39 reads=52/39 active=35/39 accepted=35/39 after=35/39 refused=0/0")!=string::npos);
     } else if (scenario==58) {
-        assert(!load(usable) && load(bridgeStage)==LostInput && drops==6);
+        assert(load(usable)==3 && load(bridgeStage)==Running && drops==2*cycles);
     } else {
         for (unsigned p=0;p<Ports;++p) {
             const unsigned active=scenario==56 ? 0u:1u;
@@ -403,6 +403,16 @@ static void exerciseUnlimited() {
     guard();
     dell_gop_copy();
     assert(firstCopyUs==240000000ULL && cutoff()==UINT64_MAX);
+    startPadWindow();
+    clockUs+=66000;dell_pad_paint();
+    assert(padPairs==1 && pad66==1 && padPeakUs==66000 && padSumUs==66000);
+    const uint64_t now=clockUs;
+    startPadWindow();
+    clockUs+=uint64_t(UINT32_MAX)+1;
+    dell_pad_paint();padStatus();
+    assert(padPairs==2 && padPeakUs==uint64_t(UINT32_MAX)+1);
+    assert(trace.find("peak_us=4294967296")!=string::npos);
+    clockUs=now;
     // Advance past 3,599 s (~1 hour, >> old 1,080 s deadline): still running, no deadline burst.
     clockUs=3599000000ULL;
     guard();
@@ -492,7 +502,8 @@ int main(int argc,char **argv) {
             case 60:case 61:case 62:case 63:case 68:phase="deadline";break;
             case 76:case 77:case 64:case 66:case 67:case 91:phase="sensor-loss";break;
             case 33:case 34:case 35:case 36:case 37:case 43:case 48:phase="complete";break;
-            case 38:case 44:case 45:case 46:phase="stopped";break;
+            case 44:case 45:phase="complete";break;
+            case 38:case 46:phase="stopped";break;
             case 39:case 40:case 41:case 42:phase="no-input";break;
             case 47:phase="hot";break;
             default:assert(false);
@@ -590,8 +601,8 @@ int main(int argc,char **argv) {
                 assert(bus.broken && bus.stage==Fault && q.layouts[0]==unsigned(scenario==42));
                 assert(!q.ons[1] && !k.polls);
             }
-            if (scenario==44) assert(k.idle==32 && p.idle==32 && !load(usable) && !drops);
-            if (scenario==45) assert(k.bad==3 && p.bad==3 && !load(usable) && drops==6);
+            if (scenario==44) assert(k.idle==50 && p.idle==50 && load(usable)==3 && !drops);
+            if (scenario==45) assert(k.bad==50 && p.bad==50 && load(usable)==3 && drops==100);
             if (scenario==46) assert(k.low==1 && !k.reads && !p.polls && bus.broken && bus.stage==BusError);
             if (scenario==47) assert(q.ons[0]==1 && !q.resets[0] && !q.ons[1] && !k.polls);
             if (scenario==48) assert(load(usable)==1 && k.active==1 && !p.polls && !p.active);
