@@ -53,6 +53,15 @@ for cls in IOEthernetInterface IO80211Interface IO80211Controller IOUSBHostDevic
     fi
     printf '%s=%s\n' "$cls" "$count"
 done
+# Detect the actual provider of the Ethernet interface. Count only the
+# child named en0 in this controller's subtree, without dumping properties.
+if tree=$(ioreg -p IOService -r -c YogaEthernet -d 2 -w 0 2>/dev/null); then
+    printf '%s\n' "$tree" | awk '
+        /[+]-o en0[[:space:]]+<class IOEthernetInterface[, >]/ {n++}
+        END {print "yoga_ethernet_en0=" n+0}'
+else
+    echo 'yoga_ethernet_en0=unknown'
+fi
 # Count registered interfaces. en0 may be a TimeSync placeholder.
 if all=$(ifconfig -l 2>/dev/null); then
     printf '%s\n' "$all" | awk '{

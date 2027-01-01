@@ -54,6 +54,9 @@ extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *p,uint32_t *v,uint6
     if(addr==fault)return false;
     *v=reg.at(addr); return true;
 }
+extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *,uint32_t,uint64_t *) {
+    assert(false && "observation fixtures must never reach a PCI write");return false;
+}
 extern "C" void dell_bootlog_row(const char *s,unsigned n) {
     assert(!held && n<=512 && *s=='\n' && s[n-1]=='\n');
     records.append(s,n);
@@ -63,6 +66,8 @@ static void run() {
     records.clear();seen.clear();pages.clear();opened=closed=links=0;
     dell_wifi_observe();
     assert(!held && opened==closed);
+    for(const auto page:pages)if(page>=root)
+        assert(page==root || page==windows || page==endpoint); // No BAR mappings.
 }
 static void has(const char *expected) {
     if(records.find(expected)==std::string::npos)
@@ -93,11 +98,14 @@ static void mockController() {
     reg[wrapper+0x358]=0;reg[wrapper+0x35c]=0x80000000;
 
     reg[root]=0x011117cb;reg[root+4]=0x00100003;reg[root+0x18]=0x00010100;
+    reg[root+0x20]=0x7df07c30;
     reg[root+0x34]=0x40;
     reg[root+0x40]=0x00007001;reg[root+0x44]=0;
     reg[root+0x70]=0x00420010;reg[root+0x80]=0xf0230048;
     reg[root+0x100]=0x00020001; // AER v2, end of list
     reg[root+0x104]=0x00100000;reg[root+0x110]=0;
+    reg[root+0x820]=0x12000000;reg[root+0x824]=1;
+    reg[root+0x828]=~0u;reg[root+0x82c]=~0u;reg[root+0x830]=0x80000001;
     for(uint32_t i=0;i<0x1000;i+=0x200)reg[windows+i+4]=0;
     const uint32_t region=windows+0xe00;
     reg[region]=4;reg[region+4]=0x80000000;
@@ -108,10 +116,86 @@ static void mockController() {
     reg[endpoint+0x10]=0x7c400004;reg[endpoint+0x14]=0;
     reg[endpoint+0x2c]=0xe0ee105b;reg[endpoint+0x34]=0x40;
     reg[endpoint+0x40]=0x00005001;reg[endpoint+0x44]=0;
-    reg[endpoint+0x50]=0x00007005;
+    reg[endpoint+0x50]=0x01bb7005;
     reg[endpoint+0x70]=0x00020010;reg[endpoint+0x80]=0x00230000;
     reg[endpoint+0x100]=0x18010003; // Follow only headers, skip serial payload.
     reg[endpoint+0x180]=0x00020001;reg[endpoint+0x184]=0;reg[endpoint+0x190]=1;
+}
+static void testMemRoutes() {
+    const auto saved=reg;
+    // Reproduce the 6581 CFG0 slot, BAR and command words. The new
+    // bridge, MSI and iMSI fields are deliberately synthetic.
+    for(unsigned i:{0u,4u,8u,12u,16u,20u,24u})reg[windows+0x400+i]=reg.at(windows+0xe00+i);
+    reg[windows+0xe04]=0;
+    reg[endpoint+4]=0x00100000;
+    reg[endpoint+0x50]=0x000a7005;
+    // Even a disabled slot containing stale control bits must not be
+    // classified as MEM. It has no readable base/limit/target fixture.
+    reg[windows+4]=0x10000000;
+    run();has("atu ob=0 disabled=1 ctrl2=10000000");
+    has("atu enabled=4 disabled=fb mem=0 bar=unmapped bar_hits=0 upstream=unmapped upstream_hits=0");
+    has("ep msi_ctrl=a enable=0 mmc=5 mme=0 addr64=0 maskbit=0");
+    has("mem bar_match=1 bar_route=0 upstream_route=0 rp_mse=1 ep_mse=0");
+    has("enumerated=1 rp_bme=0 ep_bme=0 read_only=1");
+    assert(!seen.count(windows) && !seen.count(windows+0xe00));
+    const uint32_t ob=windows+0x600,other=windows+0xc00;
+    auto mem=[](uint32_t slot,uint32_t start,uint32_t last) {
+        reg[slot]=0;reg[slot+4]=0x80000000;
+        reg[slot+8]=reg[slot+20]=start;reg[slot+12]=reg[slot+24]=0;
+        reg[slot+16]=last;
+    };
+    mem(ob,0x7c300000,0x7dffffff);run();
+    has("atu enabled=c disabled=f3 mem=8 bar=identity bar_hits=8 upstream=identity upstream_hits=8");
+    has("mem bar_match=1 bar_route=1 upstream_route=1 rp_mse=1 ep_mse=0");
+    reg[endpoint+4]=0x00100002;reg[root+4]=0x00100001;run();
+    has("mem bar_match=1 bar_route=1 upstream_route=1 rp_mse=0 ep_mse=1");
+    // Do not silently treat an I/O, 32-bit, prefetchable, relocated or
+    // above-4GiB BAR as the exact 6581 assignment.
+    for(uint32_t low:{0x7c400001u,0x7c400000u,0x7c40000cu,0x7c600004u}) {
+        reg[endpoint+0x10]=low;run();has("mem bar_match=0 bar_route=0 upstream_route=1");
+    }
+    reg[endpoint+0x10]=0x7c400004;reg[endpoint+0x14]=1;run();has("mem bar_match=0 bar_route=0");
+    reg[endpoint+0x14]=0;
+    reg[root+0x20]=0x7c507c40;run();
+    has("rp mem=7c507c40 base=7c400000 limit=7c5fffff state=open bar=1 upstream=0");
+    has("mem bar_match=1 bar_route=1 upstream_route=0");
+    reg[root+0x20]=0x7c407c40;run();has("state=open bar=0 upstream=0");
+    reg[root+0x20]=0x0000fff0;run();has("state=disabled bar=0 upstream=0");
+    reg[root+0x20]=0x7df07c31;run();has("state=reserved bar=0 upstream=0");
+    has("mem bar_match=1 bar_route=0 upstream_route=0");
+    reg[root+0x20]=0x7df07c30;
+    mem(ob,0x7c400000,0x7c5fffff);run();
+    has("bar=identity bar_hits=8 upstream=partial");has("mem bar_match=1 bar_route=1 upstream_route=0");
+    reg[ob+16]=0x7c5ffffe;run();has("bar=partial");has("mem bar_match=1 bar_route=0");
+    mem(ob,0x7c400001,0x7c5fffff);run();has("bar=partial");
+    mem(ob,0x7c400000,0x7c3fffff);run();has("bar=malformed");
+    mem(ob,0x7c300000,0x7dffffff);
+    reg[ob+20]=0x7c400000;run();has("bar=translated");
+    reg[ob+20]=0x7c300000;reg[ob+24]=1;run();has("bar=translated");
+    reg[ob+12]=1;run();has("bar=unmapped"); // Entirely above the CPU range.
+    reg[ob+12]=reg[ob+24]=0;
+    reg[ob]=2;run();has("mem=0 bar=type");
+    reg[ob]=0;reg[ob+4]=0x90000000;run();has("bar=attributes");
+    reg[ob+4]=0x80000000;reg[ob]=1u<<13;
+    reg[ob+16]=0;reg[ob+32]=1;run();
+    has("ob=3 limit_hi=1");has("bar=identity bar_hits=8 upstream=identity");
+    mem(ob,0x7c300000,0x7dffffff);
+    mem(other,0x7c600000,0x7c6fffff);run();
+    has("bar=identity bar_hits=8 upstream=overlap upstream_hits=48");
+    mem(other,0x7c500000,0x7c5fffff);reg[other]=2;run();
+    has("bar=overlap bar_hits=48 upstream=overlap upstream_hits=48");
+    has("mem bar_match=1 bar_route=0 upstream_route=0");
+    mem(other,0x7c300000,0x7dffffff);run();has("bar=overlap");
+    reg[other+4]=0;run();has("bar=identity");assert(!seen.count(other));
+    // The MSI control dword comes from the linked capability, not a
+    // fixed offset inherited from the other machine.
+    reg[endpoint+0x40]=0x00006001;reg[endpoint+0x60]=0x01097005;
+    run();has("ep msi_ctrl=109 enable=1 mmc=4 mme=0 addr64=0 maskbit=1");
+    assert(!seen.count(endpoint+0x50));
+    reg[endpoint+0x60]=0x01095005;run();has("stop=ep reason=msi-cap");
+    reg[endpoint+0x40]=0x00007001;run();has("dstate=D0 msi=0");
+    assert(records.find("ep msi_ctrl=")==std::string::npos);
+    reg=saved;
 }
 static void testPcie() {
     mockController();run();
@@ -121,11 +205,15 @@ static void testPcie() {
     has("rp id=11117cb cmd=3 bme=0 buses=10100");
     has("rp pcie=70 lnksta=f023 gen=3 width=2");
     has("rp aer=100 ue=100000 ce=0");
+    has("rp mem=7df07c30 base=7c300000 limit=7dffffff state=open bar=1 upstream=1");
+    has("rp imsi addr=1:12000000 en0=ffffffff mask0=ffffffff status0=80000001");
     has("atu ob=7 ctrl1=4 ctrl2=80000000");
     has("ep id=110717cb sub=e0ee105b cmd=6 bme=1 bar0=7c400004 bar1=0");
     has("ep pcie=70 lnksta=23 gen=3 width=2 pm=40 dstate=D0 msi=50");
+    has("ep msi_ctrl=1bb enable=1 mmc=5 mme=3 addr64=1 maskbit=1");
     has("ep aer=180 ue=0 ce=1");
     has("enumerated=1 rp_bme=0 ep_bme=1 read_only=1");
+    testMemRoutes();
     blocked(0x16b008,0,"controller-not-up",wrapper);
     blocked(0x16c004,1u<<15,"phy-not-up",wrapper);
     blocked(0x16b000,1,"controller-reset",wrapper);
@@ -250,5 +338,5 @@ int main(){
         fault=0;
     }
     testPcie();
-    std::puts("PASS Thena read-only WLAN gates, PCIe4 routing, RP/EP capabilities, AER and mapping release");
+    std::puts("PASS Thena read-only WLAN gates, PCIe4 CFG/MEM, bridge, MSI/iMSI, AER and mapping release");
 }

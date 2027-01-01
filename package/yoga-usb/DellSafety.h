@@ -12,6 +12,20 @@ constexpr unsigned limitDC = 800;     // 80 C, immediate before monitoring.
 constexpr unsigned emergencyDC = 850; // 85 C, immediate even on the desktop.
 
 namespace Safety {
+// Latitude 7455 PCI segment 4. Win32_PnPAllocatedResource reports this
+// exact inclusive byte range on both the FastConnect 7800 and its bridge.
+// Snapshot 6581 confirms the 64-bit PCI BAR. A changed allocation prevents
+// the transaction. Use only outbound slot 0 (the tested X1EWifiProbe W3
+// slot), only when idle and with no decoder overlapping this allocation.
+// Keep both bus masters off, never write to the root bridge or the BAR.
+// The only readable BAR page contains the MHI control registers. Untrusted
+// device offsets cannot select another page or extend this mapping.
+namespace Wifi {
+constexpr unsigned barFirst=0x7c400000, barLast=0x7c5fffff;
+constexpr unsigned outboundSlot=0;
+constexpr unsigned registerBytes=4096; // One hardware page on this 4 KiB port.
+}
+
 // DellSensors / DellBench. A failed MMIO or malformed reading still stops
 // immediately. Only soft misses and sustained heat use the desktop streak.
 constexpr unsigned guardPeriodMs = 200;       // Pause between desktop checks.

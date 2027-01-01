@@ -28,6 +28,10 @@ awk '
 sed '/^#include <IOKit\//d' "$src/DellWifi.cpp" > "$work/ThenaWlanFixture.inc"
 "$compiler" "${flags[@]}" tests/dell-wlan.cpp -o "$work/unit"
 "$work/unit"
+"$compiler" "${flags[@]}" tests/dell-wifi-bar.cpp -o "$work/unit"
+"$work/unit"
+"$compiler" "${flags[@]}" tests/dell-wifi-memory.cpp -o "$work/unit"
+"$work/unit"
 "$compiler" "${flags[@]}" tests/dell-thena.cpp -o "$work/unit"
 "$work/unit"
 for spec in "true:false" "false:true" "false:false";do

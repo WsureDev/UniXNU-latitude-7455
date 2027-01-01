@@ -208,6 +208,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "Snapshot 6581 reused 987832 V2 pages in 497 ms. The WCN7850 probe releases its mappings before the allocation checks. No store layout or USB transport changes.",
     "Snapshot 6137 resumed V2 in 427 ms with 968724 allocated pages. The button repair keeps the existing USB-C root, V2 geometry and input worker.",
     "The USB input worker offers validated ELAN frames to the MT2 service. The read-only PCIe4 observer leaves PCIe6a, the external root and the V2 layout alone.",
     "V2 resumed in 425 ms with 829502 allocations, matching the preboot count. Root reads 26472 with zero errors.",
@@ -259,6 +260,7 @@ next_action = [
     "Check an ordinary file across a reboot and preserve the external root controller during USB work."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581", result = "V2 resumed 987832 allocations in 497 ms." },
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "V2 resumed in 425 ms with 829502 allocations, matching the preboot count. Root reads 26472 with zero errors." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "Persistent V2 opened in 300 ms at 90 of 1989669 mapped slots. Last visible count 828189. Reboot persistence remains open." },
     { kind = "device", reference = "README.md", revision = "c93e778c95b7402eea60d1eb985c5df72cc457de", command = "Owner USB-C snapshot 4296 and read-only Data / opendirectoryd inspection, 2027-01-01", result = "63.8 minutes, 69.7 C peak, no recorded panic. Reached loginwindow with a missing password record. No successful desktop login observed." },
@@ -367,7 +369,7 @@ evidence = [
 id = "memory"
 status = "planned"
 components = []
-paths = ["patches/xnu/yoga-user-l0.patch", "tests/user-l0-qemu.sh", "board.toml", "dts/**", "patches/xnu/yoga-macos-4k-va.patch", "tests/va39-qemu.sh"]
+paths = ["package/yoga-usb/DellWifiMemory.h", "tests/dell-wifi-memory.cpp", "patches/xnu/yoga-user-l0.patch", "tests/user-l0-qemu.sh", "board.toml", "dts/**", "patches/xnu/yoga-macos-4k-va.patch", "tests/va39-qemu.sh"]
 inputs = [
     "Up to 32 GiB LPDDR5X on the hamoa memory map: low bank from 0x80000000 and a high window around 0x8_8000_4000, as on the Yoga Slim 7x."
 ]
@@ -378,6 +380,7 @@ procedure = [
     "Compare the DarwinBoot-reported physical base and usable window against the Yoga observations (MIDR 0x512F0011, base 0x880004000) on the first boot log."
 ]
 findings = [
+    "Snapshot 6581 again logged 333488 outside pages adopted and zero refused. The new audit classifies outside and kept ranges below 4 GiB against the pmap bitmap. Allocation probes check one page and a 512 KiB ath12k boot segment independently.",
     "Kernel logged 333488 pages adopted outside the initial span with zero refused.",
     "The owned-memory window (0x180000000) and vmm-present defaults are inherited from the Yoga baseline; hamoa shares one DRAM layout across X1E bins."
 ]
@@ -388,9 +391,10 @@ limits = [
     "Total usable memory and sustained pressure behavior remain unverified."
 ]
 next_action = [
-    "Collect page size and available memory from the target macOS."
+    "Compare the dma32 and alloc32 results with the reported page size and memory on this Latitude. Verify ownership separately before any DMA."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581", result = "Outside span totals were 333488 accepted and 0 refused. No low-memory ownership was inferred from these totals." },
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Kernel logged 333488 pages adopted outside the initial span with zero refused." }
 ]
 
@@ -409,6 +413,7 @@ procedure = [
     "Check Thena PTP and padmode after boot. Test slow and rapid one-finger motion, physical click and drag, and vertical and horizontal two-finger scrolling. Record actual pointer response separately from padtime."
 ]
 findings = [
+    "On b0443fd the driver accepted all 58 button pairs, 41 primary and 17 secondary. The native stack reached 0xf with 52850 native submissions and zero errors. UI clicks, taps and gestures still need confirmation.",
     "40cc609 suppressed the working pointer button during native tracking. The repair routes the ELAN switch through the independent pointer, latches secondary on two or more confident tips at press and clears the MT2 button bit. 243 synthetic HidP combinations confirmed switch independence from all five contact slots. No pressure field was found.",
     "Peer integration V1. Windows HidP setters on scratch reports confirmed five ELAN collections with tip bit 1 and confidence bit 0. The 26C5035r Trackpad HID Bridge - MT personality matches 05ac:0002 usage 01/02. Host replay covers contact turnover, palm state, handoff, button release and fallback.",
     "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021.",
@@ -442,6 +447,7 @@ next_action = [
     "Compare Thena Click raw_down and raw_up with left, right, released, neutral and failed. Test press, drag and release, then check Tap to click and Secondary click in Trackpad settings. Confirm taps and gestures separately."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581", result = "On b0443fd the driver accepted all 58 button pairs, 41 primary and 17 secondary. The native stack reached 0xf with 52850 native submissions and zero errors. UI clicks, taps and gestures still need confirmation." },
     { kind = "device", reference = "README.md", revision = "40cc609fea2305afc3d4ba6d1d7205d28c128d4d", command = "Owner observation and CRC-verified USB-C snapshot 6137", result = "Physical, tap and two-finger clicks failed. MT stack=f, 11166 native frames, 5 fallback, 395 tails, 0 submission errors and 4 contacts peak. The prior log did not count switch edges." },
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "27437 precision reports, 2234 two-tip frames and 238 scroll emissions. The owner reports mouse classification and missing tap and gestures. TSC1 identifies as LXST2021." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "15983 precision reports, 11904 accepted activity reports, zero rejected, two two-tip frames and no scroll." },
@@ -473,17 +479,18 @@ evidence = [
 id = "network"
 status = "planned"
 components = []
-paths = ["package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/DellWifi.*", "package/yoga-usb/DellBench.cpp", "tests/dell-wlan.cpp", "tools/check-thena-wifi.py", "tests/test-thena-wifi.py"]
+paths = ["tools/sample-thena-macos.sh", "tests/dell-wifi-*.cpp", "tests/dell-bench.sh", "package/yoga-usb/DellSafety.h", "package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/DellWifi.*", "package/yoga-usb/DellBench.cpp", "tests/dell-wlan.cpp", "tools/check-thena-wifi.py", "tests/test-thena-wifi.py"]
 inputs = [
     "Thena x1-dell-thena.dtsi and hamoa.dtsi, Windows PCI subsystem and ACPI _DSM, Linux ath12k and UniXNU Ath12kWifi platform ABI. See docs/thena-desktop.md for revisions."
 ]
 configuration = [
-    "Keep the TimeSync en0 placeholder. After checking GCC and TLMM, inspect PCIe4 through read-only mappings when power and routing permit. No wireless firmware is distributed or loaded."
+    "Preserve the TimeSync en0. Read PCIe4 handoff state first, then verify the temporary WCN7850 control-page mapping with both bus masters disabled. Do not load radio firmware or start DMA."
 ]
 procedure = [
-    "Inspect Thena WLAN fabric, parf, rp, atu, ep and either enumerated or stop. Record COMMAND and AER before evaluating the peer BME repair. Collect MHI and QMI evidence before selecting calibration data."
+    "Read the full Thena WLAN group. Verify bridge, iATU, MSI, command and AER. Compare w3 restoration, MHI and BHI state, then dma32 and alloc32. Power off and use the previous EFI if restoration fails."
 ]
 findings = [
+    "Snapshot 6581 and macOS IORegistry confirmed only a TimeSync YogaEthernet en0. The 17cb:1107 endpoint was in D0 at Gen3 x2 with COMMAND zero. Only slot 2 CFG0 was enabled. Windows assigns both ends 0x7c400000 through 0x7c5fffff. Host tests inject faults at every simulated transaction read and before and after each write. The new hardware stage is unverified.",
     "Snapshot 6137 reached the WCN7850 configuration page through a Gen3 x2 link. Both functions were in D0 with bus mastering clear. The button repair leaves this read-only observer unchanged.",
     "Read-only PCIe4 enumeration follows PARF, DBI, outbound iATU and the WCN7850 configuration page. Host tests cover power loss, invalid translation, link changes, malformed capabilities and MMIO failures. No radio or configuration writes.",
     "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable.",
@@ -494,12 +501,13 @@ completion = [
     "Verify scan, secure association, DHCP and bidirectional traffic from macOS on this board."
 ]
 limits = [
-    "Other Latitude 7455 results in sqlsec issue 107 are leads. Snapshot 5908 has no endpoint or DMA observation."
+    "The MHI control-page transaction still requires a hardware test. MMIO can hang if power disappears. A low allocation cannot demonstrate DMA or interrupt delivery."
 ]
 next_action = [
-    "After input recovery, use snapshot 6137 to assess the peer BME findings and DMA prerequisites. Then validate firmware, control service and traffic."
+    "Verify reversible access, actual low-memory allocation and interrupt routing before firmware. Check BHI, MHI and valid QMI chip and board identity before choosing calibration, then test the control service and traffic."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581 with local IORegistry and Windows PCI memory assignment", result = "WCN7850 configured at 0x7c400000, root and endpoint BME clear, no enabled outbound MEM in the inspected range. Only the early Ethernet interface was exposed. Wi-Fi remains unavailable." },
     { kind = "device", reference = "README.md", revision = "40cc609fea2305afc3d4ba6d1d7205d28c128d4d", command = "CRC-verified USB-C snapshot 6137", result = "Read-only enumeration reached 17cb:1107. Root COMMAND 0x3, endpoint COMMAND 0x0. Both AER samples had UE=CE=0. Wi-Fi remains unavailable." },
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Controller and PHY up, rail/WLAN/PERST_N out1. cbcr=3ff off=40 votes=3ff voted=33f. Windows parent 17cb:0111 leads to 17cb:1107 on segment 4 at Gen3 x2. Wi-Fi unavailable." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner Windows device inventory, static ACPI and macOS desktop observation", result = "Wireless unavailable. Windows identifies Dell NCM825A WCN7850, 17cb:1107 subsystem 105b:e0ee on PCI segment 4. Static ACPI BDF_DE02 gives variant DE02." },
@@ -553,6 +561,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "Snapshot 6581 had 2025 successful EC reads and zero failures with a peak of 70.9 C. DellSafety now also records the measured wireless BAR range, temporary outbound slot and MHI page extent. No power or thermal settings changed.",
     "The click repair uses the existing poll cadence for failed releases. Snapshot 6137 peaked at 64.6 C with 334 successful EC temperature updates and zero failures. No timer or thermal limit changed.",
     "No safety threshold changed. Hardware state gates PCIe4 reads. The observer does not change GPIO, EC, vote registers or domain controls.",
     "Peak 64.2 C. STMP and RFAN each completed 1739 times without transfer errors.",
@@ -593,6 +602,7 @@ next_action = [
     "Compare temperatures with sustained workloads and confirm fan feedback independently."
 ]
 evidence = [
+    { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581", result = "No EC failures over 2025 reads and peak 70.9 C." },
     { kind = "device", reference = "docs/thena-yoga-map.md", revision = "9dbfefa6a35da7814eec09627f6b853f2c3feae6", command = "Owner report, Windows hardware inventory and CRC-verified snapshot 5908", result = "Peak 64.2 C. STMP and RFAN each completed 1739 times without transfer errors." },
     { kind = "device", reference = "docs/thena-desktop.md", revision = "e5ab06528823635d4adbc953d4ed1a55be2a0fcc", command = "Owner macOS desktop observation and CRC-checked USB-C snapshot 5500", result = "Peak 72.1 C with 8031 EC sends and zero send errors in the retained counters." },
     { kind = "device", reference = "README.md", revision = "8dc27b3e56aa8989fea48b8c0aec976e4cbd4328", command = "Owner 8dc27b3 Setup snapshot 2031 on Latitude 7455 on 2026-12-31", result = "278/278 7-channel STMP(0x01..0x07) sweeps and 278/278 RFAN(0) reads succeeded (raw=000001, valid=1), capping peak TSENS at 65.8 C across 291.4 s and actively cooling SoC Tj to 54.7 C before GUI Shut Down hit Halt/Restart Timed Out at IOPlatformExpert.cpp:884." },
@@ -718,6 +728,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "The optional local macOS sampler identifies en0 below YogaEthernet by provider and child class, emitting a count without addresses. No radio firmware or user data is included in the USB-C payload.",
     "The optional user-session sampler now reports only named tap and secondary-click switches, distinguishing explicit off from unset or unavailable. The boot package changes no login or system preferences.",
     "The optional service inventory includes Apple multitouch and its user client. The boot package retains the current USB-C layout, firmware selection and GPU addon.",
     "The MM1 build ran on the external device. The owner confirmed desktop and applications.",

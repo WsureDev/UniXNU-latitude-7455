@@ -18,7 +18,55 @@ The owner reached the macOS 27.3 desktop on e5ab065 and ran applications on
 read-only PCIe4 power observations. On that build the ELAN pad appeared as a
 mouse and Wi-Fi remained unavailable.
 
-### Physical click repair · hardware test pending
+### Wireless bring-up · hardware baseline from snapshot 6581
+
+On [`b0443fd`](https://github.com/WsureDev/UniXNU-latitude-7455/commit/b0443fdd7238ddbed5a265b083f569c5d6ec9878) the owner again reported no Wi-Fi. The macOS 27.3
+registry put `en0` under [YogaEthernet](package/yoga-usb/YogaEthernet.cpp).
+It supplies an early MAC address for TimeSync and WindowServer. Its
+`outputPacket` frees each packet and returns `ENOBUFS`. The presence of
+`airportd` or an Ethernet service cannot demonstrate a radio connection.
+
+The WCN7850 and its root port were in D0 at Gen3 ×2. COMMAND was zero
+on the endpoint and 3 on the root. The only enabled outbound region in
+the inspected iATU range was CFG0 in slot 2. The endpoint reported
+`BAR0=0x7c400004` and BAR1 zero. Windows assigned `0x7c400000–0x7c5fffff`
+to both the adapter and its bridge. XNU reported 333,488 pages adopted
+outside the initial span and zero refused. V2 replay took 497 ms with
+987,832 allocated pages. The snapshot ran for about 2,069 seconds with
+2,025 successful EC reads, zero failures and a peak of 70.9 °C.
+
+#### Next boot · no firmware or DMA
+
+This kernel tests the path to the chip before attempting a firmware
+transfer. Wi-Fi scanning and association remain unavailable. Use the
+external USB-C entry and keep the previous one available. No Terminal
+commands or network credentials are needed. After an ordinary shutdown
+read the external boot log and keep all `Thena WLAN` rows together.
+
+| Phase | How to interpret the result |
+|---|---|
+| `rp mem`, `msi_ctrl`, `rp imsi`, `atu`, `mem` | Compare bridge forwarding, outbound routes and Memory Space Enable separately. MSI capability and controller state alone cannot show interrupt delivery. `enumerated ... read_only=1` ends the initial read-only pass. |
+| `w3` | A separate, temporary transaction can program idle outbound slot 0 for the measured BAR and enable endpoint memory decoding. `borrowed` and `ep_write` identify changed resources. If either restoration flag is zero, suspend testing, power off and return to the previous EFI. Preserve the failure reason and AER readings. |
+| `mhi`, `bhi` | The mapped control page is read-only. Compare MHI version, state, BHI offset, execution environment and errors. No doorbell, serial number or radio register window selector is accessed. |
+| `dma32` | Compare the bootloader's outside and kept lists with the XNU adoption bitmap below 4 GiB. An unclaimed bit cannot establish that a page is safe to use. |
+| `alloc32` | XNU separately requests one page and a 512 KiB contiguous MHI boot segment, checks each full physical range and releases any allocation. Neither allocation is given to hardware. An `ok` result applies only to that particular request. |
+
+The temporary mapping follows the [Snapdragon W3 probe](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/e1ce8a02346cedc916cbd1c2065c2161aee63696/tools/stage1-kc/native-wifi/X1EWifiProbe.cpp)
+and the [Linux MHI register layout](https://github.com/torvalds/linux/blob/4282ca8931bb8199f569bb2bb46752b22b6b31f4/drivers/bus/mhi/common.h).
+The [board policy](package/yoga-usb/DellSafety.h) restricts access to the
+measured allocation. The root bridge must already forward it. Both bus
+masters must be off. The code checks the live link and identity again,
+verifies writes by readback and restores the command and borrowed region
+before releasing the mappings. A stalled controller can still hang a
+guarded MMIO access. The stock TimeSync interface and the external data
+layout are unchanged.
+
+### Physical click repair · driver trace from snapshot 6581
+
+On `b0443fd` the driver accepted 58 physical press/release pairs
+(41 primary, 17 secondary) with no rejection or recovery release.
+The native stack reached `0xf` with 52,850 submissions and zero errors.
+Check actual UI response, dragging, taps and gestures separately.
 
 On `40cc609` the owner reported that pressing, tapping and two-finger
 clicking failed. USB snapshot 6137 recorded 11,171 precision reports,
@@ -80,10 +128,10 @@ The Wi-Fi observer checks the controller and PHY state before PARF, then
 the [address translation and aliasing rules](https://lists.openwall.net/linux-kernel/2024/08/14/1591)
 before root configuration reads. It checks bus routing, power, link and
 the outbound CFG0 window before accessing the WCN7850 configuration page.
-A failed prerequisite stops only that observation. Power loss during a
-read remains a hardware risk. No BAR access or PCI configuration writes
-are issued. Compare the results with the [other Latitude BME investigation](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/237)
-before considering any configuration change.
+The earlier observer on 40cc609 and b0443fd ended after enumeration.
+The new control-page transaction above leaves the [peer bus master
+change](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/237) for
+the firmware stage.
 
 Run `bash tests/dell-bench.sh` on a build host for simulated MT2 and
 PCIe4 tests. On the Latitude, `sh tools/sample-thena-macos.sh` optionally
