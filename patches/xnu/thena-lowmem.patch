@@ -1,0 +1,235 @@
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -7914,6 +7914,102 @@
+ int vm_page_find_contig_debug = 0;
+ #endif
+ 
++#if defined(__arm64__) && XNU_VM_HAS_LINEAR_PAGES_ARRAY
++extern bool arm_vm_outside_range(unsigned int, pmap_paddr_t *, pmap_paddr_t *);
++
++/*
++ * This board's initial physical window can begin above a caller's entire
++ * addressable range. The outside table has already had the loader's kept
++ * spans subtracted. Membership alone does not prove ownership or freedom.
++ *
++ * Enter and leave with both page queues and free queues locked. Only
++ * consider adopted canonical pages on the ordinary free queue. No page
++ * leaves the queue until a complete aligned run is found under both locks.
++ * This path never relocates a page or advances either linear scan cursor.
++ */
++static bool
++thena_outside_run(unsigned int needed, ppnum_t maximum, ppnum_t mask,
++    unsigned int *first, unsigned int *examined, int *yields)
++{
++	pmap_paddr_t base, end;
++	unsigned int run = 0, considered = 0;
++	ppnum_t previous = 0;
++
++	if (!needed || maximum < pmap_first_pnum || maximum >= vm_pages_first_pnum ||
++	    vm_page_free_count < vm_page_free_reserved ||
++	    needed > vm_page_free_count - vm_page_free_reserved) {
++		return false;
++	}
++	for (unsigned int i = 0; arm_vm_outside_range(i, &base, &end); i++) {
++		/* arm_vm_outside_range returns whole pages and an exclusive end.
++		 * Keep arithmetic wide until the inclusive PPN bound is proven. */
++		uint64_t start = atop_64(base);
++		if (start < pmap_first_pnum) {
++			start = pmap_first_pnum;
++		}
++		for (uint64_t n = start; n < atop_64(end) && n <= maximum; n++) {
++			ppnum_t pn = (ppnum_t)n;
++			if (run && pn != previous + 1) {
++				run = 0;
++			}
++			/* Reuse the native lock-yield policy. Never discard or keep a
++			 * partial candidate across a lock drop. Resume at this page. */
++			if (!run && considered > MAX_CONSIDERED_BEFORE_YIELD) {
++				c_page_replacement_allowed_end();
++				vm_free_page_unlock();
++				vm_page_unlock_queues();
++				mutex_pause(0);
++				c_page_replacement_allowed_start();
++				vm_page_lock_queues();
++				vm_free_page_lock();
++				(*yields)++;
++				considered = 0;
++				if (vm_page_free_count < vm_page_free_reserved ||
++				    needed > vm_page_free_count - vm_page_free_reserved) {
++					return false;
++				}
++			}
++			considered++;
++			(*examined)++;
++			if ((!run && (pn & mask)) || !pmap_valid_page(pn)) {
++				run = 0;
++				continue;
++			}
++			vm_page_t m = vm_page_find_canonical(pn);
++			if (!m || !vm_page_is_canonical(m) || VM_PAGE_GET_PHYS_PAGE(m) != pn ||
++			    m->vmp_q_state != VM_PAGE_ON_FREE_Q || m->vmp_lopage ||
++			    !m->vmp_busy || m->vmp_object ||
++			    !vm_page_is_relocatable(m, VM_RELOCATE_REASON_CONTIGUOUS)) {
++				run = 0;
++				continue;
++			}
++			VM_PAGE_CHECK(m);
++			previous = pn;
++			if (++run == needed) {
++				*first = pn - (needed - 1);
++				return true;
++			}
++		}
++	}
++	return false;
++}
++#endif
++
++/* An index in the outside pass is a physical page number, not an array
++ * offset. Both collection passes must resolve exactly the same pages. */
++static inline vm_page_t
++thena_cpm_page(unsigned int index, bool outside)
++{
++#if defined(__arm64__) && XNU_VM_HAS_LINEAR_PAGES_ARRAY
++	if (outside) {
++		return vm_page_find_canonical(index);
++	}
++#else
++	(void)outside;
++#endif
++	return vm_page_get(index);
++}
++
+ static vm_page_t
+ vm_page_find_contiguous(
+ 	unsigned int    contig_pages,
+@@ -7944,6 +8040,11 @@
+ 	int             compressed_pages = 0;
+ 	unsigned int    aborts_lock = 0, aborts_relocate = 0;
+ 	kern_return_t   last_relocate = KERN_SUCCESS;
++#if defined(__arm64__) && XNU_VM_HAS_LINEAR_PAGES_ARRAY
++	const bool outside = max_pnum && max_pnum < vm_pages_first_pnum;
++#else
++	const bool outside = false;
++#endif
+ 
+ 
+ 	if (contig_pages == 0) {
+@@ -7978,6 +8079,21 @@
+ 	considered = 0;
+ 	free_available = vm_page_free_count - vm_page_free_reserved;
+ 
++#if defined(__arm64__) && XNU_VM_HAS_LINEAR_PAGES_ARRAY
++	if (outside) {
++		/* The whole physical interval is below vm_page_get(0). An outside
++		 * scan has no linear cursor to wrap. Retain normal CPM accounting,
++		 * the normal release path and the native zone reclamation policy. */
++		wrapped = TRUE;
++		if (thena_outside_run(contig_pages, max_pnum, pnum_mask, &start_idx,
++		    &scanned, &yielded)) {
++			start_pnum = start_idx;
++			npages = contig_pages;
++			page_idx = start_idx + npages;
++		}
++		goto thena_scan_complete;
++	}
++#endif
+ 	wrapped = FALSE;
+ 
+ 	if (flags & KMA_LOMEM) {
+@@ -8115,6 +8231,9 @@
+ 		considered++;
+ 	} /* main for-loop end */
+ 
++#if defined(__arm64__) && XNU_VM_HAS_LINEAR_PAGES_ARRAY
++thena_scan_complete:
++#endif
+ 	if (npages != contig_pages) {
+ 		if (!wrapped) {
+ 			/*
+@@ -8157,7 +8276,7 @@
+ 		while (start_idx < page_idx) {
+ 			vm_grab_options_t options = VM_PAGE_GRAB_OPTIONS_NONE;
+ 
+-			m1 = vm_page_get(start_idx++);
++			m1 = thena_cpm_page(start_idx++, outside);
+ 
+ #if !VM_PAGE_FIND_CONTIGUOUS_CAN_STEAL
+ 			assert(m1->vmp_q_state == VM_PAGE_ON_FREE_Q);
+@@ -8166,10 +8285,12 @@
+ 				vm_page_free_queue_steal(options, m1);
+ 			}
+ 		}
+-		if (flags & KMA_LOMEM) {
+-			vm_page_lomem_find_contiguous_last_idx = page_idx;
+-		} else {
+-			vm_page_find_contiguous_last_idx = page_idx;
++		if (!outside) {
++			if (flags & KMA_LOMEM) {
++				vm_page_lomem_find_contiguous_last_idx = page_idx;
++			} else {
++				vm_page_find_contiguous_last_idx = page_idx;
++			}
+ 		}
+ 
+ 		/*
+@@ -8189,7 +8310,7 @@
+ 			 * so that the page list is created in the
+ 			 * correct order - low -> high phys addresses
+ 			 */
+-			m1 = vm_page_get(cur_idx--);
++			m1 = thena_cpm_page(cur_idx--, outside);
+ 
+ 			if (m1->vmp_object == 0) {
+ 				/*
+@@ -8272,7 +8393,7 @@
+ 			 * and 1 more to bump back over this page
+ 			 */
+ 			page_idx = tmp_start_idx + 2;
+-			if (page_idx >= vm_pages_count) {
++			if (outside || page_idx >= vm_pages_count) {
+ 				if (wrapped) {
+ 					if (list.vmpl_count) {
+ 						vm_page_unlock_queues();
+diff --git a/iokit/Kernel/IOLib.cpp b/iokit/Kernel/IOLib.cpp
+--- a/iokit/Kernel/IOLib.cpp
++++ b/iokit/Kernel/IOLib.cpp
+@@ -754,6 +754,18 @@
+ 		contiguous = (contiguous && (adjustedSize > page_size))
+ 		    || (alignment > page_size);
+ 
++#if __arm64__
++		/* Keep the physical bound for a full single page too. KMA_LOMEM
++		 * alone does not enforce it on this port. CPM takes the inclusive
++		 * last PPN, with zero reserved for an unrestricted request. */
++		if (maxPhys && maxPhys < gPhysBase && (contiguous || size == page_size)) {
++			if (maxPhys < page_size || !atop(maxPhys - (page_size - 1))) {
++				return 0;
++			}
++			maxPhys -= page_size - 1;
++			contiguous = true;
++		}
++#endif
+ 		if (!contiguous) {
+ #if __arm64__
+ 			if (maxPhys >= (mach_vm_address_t)(gPhysBase + gPhysSize)) {
+diff --git a/osfmk/vm/vm_kern.c b/osfmk/vm/vm_kern.c
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -1170,6 +1170,15 @@
+ 			}
+ 		}
+ 	}
++	/* A failed VA reservation can follow a successful CPM allocation.
++	 * These pages still carry gobble and wire charges. Undo both through
++	 * the queue-aware free path before splicing in any fictitious guards. */
++	if (alloc_pages && wired_page_list && wired_page_list->vmp_gobbled) {
++		vm_page_t m;
++		_vm_page_list_foreach_consume(m, &wired_page_list) {
++			vm_page_free_unlocked(m);
++		}
++	}
+ 	if (guard_left) {
+ 		guard_left->vmp_snext = wired_page_list;
+ 		wired_page_list = guard_left;

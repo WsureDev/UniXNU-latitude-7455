@@ -17,6 +17,8 @@ extern unsigned long gPhysBase;
 extern uint64_t gDramBase, gDramSize;
 extern "C" {
 boolean_t pmap_valid_page(ppnum_t);
+addr64_t kvtophys(vm_offset_t);
+extern ppnum_t pmap_first_pnum, vm_pages_first_pnum;
 extern uint32_t ml_outside_memory_pages, ml_outside_memory_refused;
 }
 #endif
@@ -170,14 +172,35 @@ void report(Reader &io,const Summary &s,Table outside,Geometry vm,
 // seg_len to SZ_512K. Test one such segment independently of a single
 // VM page. This is a diagnostic request size, never a cap on allocations.
 constexpr unsigned mhiSblBytes=512u*1024u;
-template<class ByteCount,class Reader,class Allocate>
+struct PageChecks {
+    unsigned pages=0,managed=0,radix=0,mapped=0;
+    // Called with an intact wired descriptor, never with a raw ADT span.
+    // Verify each virtual translation without reading the buffer contents
+    // or disclosing any allocated address in the report.
+    template<class View>
+    void verify(View &view,uintptr_t va,uint64_t pa,unsigned size,unsigned page) {
+        for(unsigned offset=0;offset<size;offset+=page) {
+            ++pages;
+            const auto pn=uint32_t((pa+offset)/page);
+            if(view.valid(pn)) {
+                ++managed;
+                if(pn>=view.first && pn<view.array)++radix;
+            }
+            if(va && offset<=~uintptr_t(0)-va && view.translate(va+offset)==pa+offset)++mapped;
+        }
+    }
+};
+template<class ByteCount,class Reader,class View,class Allocate>
 void probeAllocations(Reader &io,unsigned pageBytes,unsigned vmPageBytes,
-                      unsigned mapperNone,Allocate allocate) {
+                      unsigned mapperNone,View view,Allocate allocate) {
+    if(vmPageBytes)io.row("\nThena WLAN lowmem pmap_first=%x array_first=%x max=%x\n",
+        unsigned(view.first),unsigned(view.array),unsigned((dma32End-1)/vmPageBytes));
     const auto probe=[&](const char *purpose,unsigned requested) {
         ByteCount length=0;
         unsigned released=0;
+        PageChecks check;
         const char *result="page-size";
-        if(pageBytes && pageBytes==vmPageBytes && !(dma32End%pageBytes)) {
+        if(pageBytes && pageBytes==vmPageBytes && !(dma32End%pageBytes) && !(requested%pageBytes)) {
             // initWithPhysicalMask derives alignment from the low zero
             // bits and restores them to compute its inclusive maximum.
             const auto mask=(dma32End-1)&~(uint64_t(pageBytes)-1);
@@ -185,17 +208,23 @@ void probeAllocations(Reader &io,unsigned pageBytes,unsigned vmPageBytes,
             result="failed";
             if(buffer) {
                 const uint64_t pa=buffer->getPhysicalSegment(0,&length,mapperNone);
-                buffer->release();
-                released=1;
                 if(!pa || !length)result="no-segment";
                 else if(length!=requested)result="length";
                 else if(pa%pageBytes)result="alignment";
                 else if(pa>=dma32End || length>dma32End-pa)result="range";
-                else result="ok";
+                else {
+                    result="ok";
+                    check.verify(view,reinterpret_cast<uintptr_t>(buffer->getBytesNoCopy()),
+                                 pa,requested,pageBytes);
+                }
+                buffer->release();
+                released=1;
             }
         }
         io.row("\nThena WLAN alloc32 purpose=%s requested_bytes=%u result=%s segment_bytes=%llu released=%u dma=0\n",
                purpose,requested,result,static_cast<unsigned long long>(length),released);
+        io.row("\nThena WLAN lowmem purpose=%s pages=%u managed=%u radix=%u mapped=%u\n",
+               purpose,check.pages,check.managed,check.radix,check.mapped);
     };
     probe("page",pageBytes);
     probe("mhi-sbl",mhiSblBytes);
@@ -235,12 +264,15 @@ template<class Reader> void observe(Reader &io,unsigned pageBytes) {
 // Use only after enumeration, with no driver lock or MMIO mapping held.
 // IOBufferMemoryDescriptor.cpp:315-347 auto-prepares wired descriptors.
 // release() completes and frees them (IOMemoryDescriptor.cpp:2565).
-// IOLib.cpp:753-776 routes one page through KMA_LOMEM. On arm64
-// vm_page_internal.h:826 uses the ordinary allocator for this, so check
-// all 64 address bits. A larger contiguous request uses max_pnum and
-// may trigger normal XNU zone reclamation before returning no space.
+// The Latitude CPM patch preserves the address mask for a single page as
+// well as the MHI segment. Both requests may run native zone reclamation.
+struct KernelPages {
+    ppnum_t first=pmap_first_pnum,array=vm_pages_first_pnum;
+    bool valid(uint32_t pn) const {return pmap_valid_page(pn)!=0;}
+    uint64_t translate(uintptr_t va) const {return kvtophys(va);}
+};
 template<class Reader> void checkAllocation(Reader &io,unsigned pageBytes) {
-    probeAllocations<IOByteCount>(io,pageBytes,unsigned(PAGE_SIZE),kIOMemoryMapperNone,
+    probeAllocations<IOByteCount>(io,pageBytes,unsigned(PAGE_SIZE),kIOMemoryMapperNone,KernelPages{},
         [](unsigned requested,uint64_t mask) {
             const IOOptionBits options=IOOptionBits(kIODirectionInOut) |
                 IOOptionBits(kIOMemoryPhysicallyContiguous) | IOOptionBits(kIOMemoryMapperNone);

@@ -157,16 +157,33 @@ struct Descriptor {
         *size=length;
         return pa;
     }
+    void *getBytesNoCopy() const {
+        assert(held && !releases && reads==1);
+        return reinterpret_cast<void *>(uintptr_t(pa+dma32End));
+    }
     void release() {
         assert(held && reads==1 && !releases);
         held=false;
         ++releases;
     }
 };
+struct View {
+    uint32_t first=1,array=uint32_t(dma32End/page);
+    const Descriptor *small,*large;
+    bool valid(uint32_t pn) {
+        assert(small->held!=large->held);
+        return pn>=first && pn<array;
+    }
+    uint64_t translate(uintptr_t va) {
+        assert(small->held!=large->held && va>=dma32End);
+        return va-dma32End;
+    }
+};
 static void allocations(Descriptor small,Descriptor large,unsigned vmPageBytes=page) {
     Log log;
     unsigned calls=0;
-    probeAllocations<uint64_t>(log,page,vmPageBytes,Descriptor::mapperNone,
+    const View view{1,uint32_t(dma32End/page),&small,&large};
+    probeAllocations<uint64_t>(log,page,vmPageBytes,Descriptor::mapperNone,view,
         [&](unsigned bytes,uint64_t mask)->Descriptor * {
             assert(!small.held && !large.held && mask==dma32End-page);
             assert(calls<2 && bytes==(calls ? mhiSblBytes:page));
@@ -177,6 +194,11 @@ static void allocations(Descriptor small,Descriptor large,unsigned vmPageBytes=p
         });
     const bool mismatch=vmPageBytes!=page;
     assert(calls==(mismatch ? 0u:2u));
+    Log header;
+    header.row("\nThena WLAN lowmem pmap_first=%x array_first=%x max=%x\n",
+               view.first,view.array,unsigned((dma32End-1)/vmPageBytes));
+    assert(log.text.find(header.text)==0);
+    log.text.erase(0,header.text.size());
     auto check=[&](const char *purpose,unsigned requested,const Descriptor &d) {
         const bool obtained=!mismatch && (d.pa || d.length);
         assert(!d.held && d.reads==unsigned(obtained) && d.releases==unsigned(obtained));
@@ -190,6 +212,12 @@ static void allocations(Descriptor small,Descriptor large,unsigned vmPageBytes=p
             " released="+std::to_string(unsigned(obtained))+" dma=0\n";
         assert(log.text.find(line)==0);
         log.text.erase(0,line.size());
+        const unsigned n=!std::strcmp(status,"ok") ? requested/page:0;
+        Log row;
+        row.row("\nThena WLAN lowmem purpose=%s pages=%u managed=%u radix=%u mapped=%u\n",
+                purpose,n,n,n,n);
+        assert(log.text.find(row.text)==0);
+        log.text.erase(0,row.text.size());
     };
     check("page",page,small);
     check("mhi-sbl",mhiSblBytes,large);
@@ -207,7 +235,20 @@ static void allocationResults() {
     allocations({},{page,mhiSblBytes});
     allocations({lo,page},{page,mhiSblBytes},4*page);
 }
+static void checkPageCounts() {
+    struct Faults {
+        uint32_t first=2,array=4;
+        bool valid(uint32_t pn) {return pn!=3;}
+        uint64_t translate(uintptr_t va) {return va==3*page ? page:va;}
+    } view;
+    PageChecks partial,unmapped;
+    partial.verify(view,page,page,4*page,page);
+    assert(partial.pages==4 && partial.managed==3 && partial.radix==1 && partial.mapped==3);
+    unmapped.verify(view,0,page,page,page);
+    assert(unmapped.pages==1 && unmapped.managed==1 && !unmapped.radix && !unmapped.mapped);
+}
 int main() {
+    checkPageCounts();
     splitRuns();
     geometry();
     malformed();

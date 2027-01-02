@@ -29,6 +29,7 @@ procedure = [
     "Let .github/workflows/stage1-kernel.yml build the full Stage 1 USB root ESP on every push to main."
 ]
 findings = [
+    "The contiguous allocation patch is applied to XNU after the probe installer. It consumes the existing validated outside ranges without new kernel arguments or changes to the bootloader.",
     "The owner Data patch installs a shell collector before the Aqua agent. It exposes two read-only sysctls and leaves all boot arguments unchanged.",
     "Windows confirms an X1E-80-100, 12 cores, and AUO0BA4. The owner reached the desktop and ran applications on 9dbfefa.",
     "Publish IORegistry Role=Data and RoleValue=0x0040 on /System/Volumes/Data AppleAPFSVolume in yoga-macos-startup.patch when diskarbitrationd/GUI executes after early boot, avoiding split-container Sandbox root-translation disablement while satisfying ADMSystem and StorageKit.",
@@ -209,6 +210,7 @@ procedure = [
     "Deploy the latitude-7455-usb-root-esp artifact to a FAT32 ESP on an external USB disk, boot it, and verify APFS mounts through the USB block path."
 ]
 findings = [
+    "The low memory test uses existing IOBufferMemoryDescriptor allocation and release. It introduces no private storage area or change to Data or EFI geometry. A failed virtual reservation returns unconsumed gobbled pages through the queue-aware cleanup path.",
     "A cross-compiled probe object keeps both installer inputs as intact constant arrays. The VFS installer checks root-owned parent directories and marked regular files, syncs a sibling and publishes by rename. Its mock covers errors, unchanged files, links and interrupted refreshes. A live owner boot is pending.",
     "Snapshot 6581 reused 987832 V2 pages in 497 ms. The WCN7850 probe releases its mappings before the allocation checks. No store layout or USB transport changes.",
     "Snapshot 6137 resumed V2 in 427 ms with 968724 allocated pages. The button repair keeps the existing USB-C root, V2 geometry and input worker.",
@@ -371,7 +373,7 @@ evidence = [
 id = "memory"
 status = "planned"
 components = []
-paths = ["package/yoga-usb/DellWifiMemory.h", "tests/dell-wifi-memory.cpp", "patches/xnu/yoga-user-l0.patch", "tests/user-l0-qemu.sh", "board.toml", "dts/**", "patches/xnu/yoga-macos-4k-va.patch", "tests/va39-qemu.sh"]
+paths = ["patches/xnu/thena-lowmem.patch", "tests/test-thena-lowmem.py", "package/yoga-usb/DellWifiMemory.h", "tests/dell-wifi-memory.cpp", "patches/xnu/yoga-user-l0.patch", "tests/user-l0-qemu.sh", "board.toml", "dts/**", "patches/xnu/yoga-macos-4k-va.patch", "tests/va39-qemu.sh"]
 inputs = [
     "Up to 32 GiB LPDDR5X on the hamoa memory map: low bank from 0x80000000 and a high window around 0x8_8000_4000, as on the Yoga Slim 7x."
 ]
@@ -382,6 +384,7 @@ procedure = [
     "Compare the DarwinBoot-reported physical base and usable window against the Yoga observations (MIDR 0x512F0011, base 0x880004000) on the first boot log."
 ]
 findings = [
+    "Snapshots 7062 and 7063 repeated the 128-page allocation failure. The linear allocator examined just 2, 1 and 1 pages. The Latitude patch searches the canonical radix pages under the native queue locks for physical limits below the array. It keeps the free reserve, uses only ordinary free pages and retains the original wired and gobbled accounting. Single pages also retain their physical address bound.",
     "Snapshot 6581 again logged 333488 outside pages adopted and zero refused. The new audit classifies outside and kept ranges below 4 GiB against the pmap bitmap. Allocation probes check one page and a 512 KiB ath12k boot segment independently.",
     "Kernel logged 333488 pages adopted outside the initial span with zero refused.",
     "The owned-memory window (0x180000000) and vmm-present defaults are inherited from the Yoga baseline; hamoa shares one DRAM layout across X1E bins."
@@ -393,7 +396,7 @@ limits = [
     "Total usable memory and sustained pressure behavior remain unverified."
 ]
 next_action = [
-    "Compare the dma32 and alloc32 results with the reported page size and memory on this Latitude. Verify ownership separately before any DMA."
+    "Compare pmap_first, array_first and max with actual alloc32 segment results. Require agreement across every managed, radix and translated page before further wireless experiments."
 ]
 evidence = [
     { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581", result = "Outside span totals were 333488 accepted and 0 refused. No low-memory ownership was inferred from these totals." },
@@ -415,6 +418,7 @@ procedure = [
     "Check Thena PTP and padmode after boot. Test slow and rapid one-finger motion, physical click and drag, and vertical and horizontal two-finger scrolling. Record actual pointer response separately from padtime."
 ]
 findings = [
+    "The host suite passed the touch and keyboard regressions while testing the new per-page DMA checks. The input paths do not initiate these allocations.",
     "The host suite passed with a shared external log row size and separate Wi-Fi report allocation. Pointer and multitouch routing are unchanged.",
     "On b0443fd the driver accepted all 58 button pairs, 41 primary and 17 secondary. The native stack reached 0xf with 52850 native submissions and zero errors. UI clicks, taps and gestures still need confirmation.",
     "40cc609 suppressed the working pointer button during native tracking. The repair routes the ELAN switch through the independent pointer, latches secondary on two or more confident tips at press and clears the MT2 button bit. 243 synthetic HidP combinations confirmed switch independence from all five contact slots. No pressure field was found.",
@@ -482,7 +486,7 @@ evidence = [
 id = "network"
 status = "planned"
 components = []
-paths = ["tools/thena-wifi-probe.sh", "tools/org.unixnu.thena.wifi-probe.plist", "tests/test-thena-probe.py", "tools/sample-thena-macos.sh", "tests/dell-wifi-*.cpp", "tests/dell-bench.sh", "package/yoga-usb/DellSafety.h", "package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/DellWifi.*", "package/yoga-usb/DellBench.cpp", "tests/dell-wlan.cpp", "tools/check-thena-wifi.py", "tests/test-thena-wifi.py"]
+paths = ["patches/xnu/thena-lowmem.patch", "tests/test-thena-lowmem.py", "tools/thena-wifi-probe.sh", "tools/org.unixnu.thena.wifi-probe.plist", "tests/test-thena-probe.py", "tools/sample-thena-macos.sh", "tests/dell-wifi-*.cpp", "tests/dell-bench.sh", "package/yoga-usb/DellSafety.h", "package/*Wifi*", "package/*Bluetooth*", "package/yoga-usb/DellWifi.*", "package/yoga-usb/DellBench.cpp", "tests/dell-wlan.cpp", "tools/check-thena-wifi.py", "tests/test-thena-wifi.py"]
 inputs = [
     "Thena x1-dell-thena.dtsi and hamoa.dtsi, Windows PCI subsystem and ACPI _DSM, Linux ath12k and UniXNU Ath12kWifi platform ABI. See docs/thena-desktop.md for revisions."
 ]
@@ -493,6 +497,7 @@ procedure = [
     "Read the full Thena WLAN group. Verify bridge, iATU, MSI, command and AER. Compare w3 restoration, MHI and BHI state, then dma32 and alloc32. Power off and use the previous EFI if restoration fails."
 ]
 findings = [
+    "The owner still could not enable Wi-Fi on 614faca. Login and manual samples both reported zero wireless ports, no IO80211 controller or interface and a YogaEthernet placeholder. W3 restored its temporary changes. BHI EE stayed zero. The driver now checks every translation in a returned low segment before release.",
     "Snapshots 6844 and 6845 of 0ff3fd2 agree on a WCN7850 control-page read, both restorations and zero AER errors. BHI EE was zero. XNU managed all 333456 listed low pages. A page allocation was out of range and released. The contiguous 512 KiB request failed. The switch had no effect.",
     "Snapshot 6581 and macOS IORegistry confirmed only a TimeSync YogaEthernet en0. The 17cb:1107 endpoint was in D0 at Gen3 x2 with COMMAND zero. Only slot 2 CFG0 was enabled. Windows assigns both ends 0x7c400000 through 0x7c5fffff. Host tests inject faults at every simulated transaction read and before and after each write.",
     "Snapshot 6137 reached the WCN7850 configuration page through a Gen3 x2 link. Both functions were in D0 with bus mastering clear. The button repair leaves this read-only observer unchanged.",
@@ -508,7 +513,7 @@ limits = [
     "Control-page access alone cannot demonstrate a usable controller. MMIO can hang if power disappears. A low allocation cannot demonstrate DMA or interrupt delivery."
 ]
 next_action = [
-    "Compare login and manual samples on the same kernel. Establish exclusive ownership, correct device addressing and interrupt routing before firmware. Check BHI, MHI and valid QMI chip and board identity before choosing calibration, then test the control service and traffic."
+    "Check lowmem and alloc32 for both sizes on the Latitude. Confirm the address path and interrupt routing before handing any buffer to the device. Check BHI, MHI and valid QMI chip and board identity before choosing calibration, then test the control service and traffic."
 ]
 evidence = [
     { kind = "device", reference = "README.md", revision = "b0443fdd7238ddbed5a265b083f569c5d6ec9878", command = "CRC-verified USB-C snapshot 6581 with local IORegistry and Windows PCI memory assignment", result = "WCN7850 configured at 0x7c400000, root and endpoint BME clear, no enabled outbound MEM in the inspected range. Only the early Ethernet interface was exposed. Wi-Fi remains unavailable." },
@@ -565,6 +570,7 @@ procedure = [
     "Once hardware boots, add battery reporting and evaluate the APSS watchdog arming behavior observed during EL2 handoff."
 ]
 findings = [
+    "The EC and thermal host tests passed alongside the low memory tests. The changed allocation path runs independently of the EC monitor and adds no thermal or runtime limits.",
     "Shared board policy now names the existing atomic log row size in bytes. No EC cadence, thermal condition or desktop runtime changed. The EC worker host test passed.",
     "Snapshot 6581 had 2025 successful EC reads and zero failures with a peak of 70.9 C. DellSafety now also records the measured wireless BAR range, temporary outbound slot and MHI page extent. No power or thermal settings changed.",
     "The click repair uses the existing poll cadence for failed releases. Snapshot 6137 peaked at 64.6 C with 334 successful EC temperature updates and zero failures. No timer or thermal limit changed.",
@@ -656,6 +662,7 @@ procedure = [
     "Return only the fixed numerical summary and any observed symptoms. Keep device identifiers, raw snapshots, ACPI dumps and firmware private."
 ]
 findings = [
+    "The Latitude installed the script and agent and produced two complete captures with the running board revision, 28 WLAN lines and zero rejected lines each. New lowmem rows compare the page array floor with the physical maximum and report managed, radix and matching virtual page counts.",
     "The boot report is published once as kern.thena_wlan. Failed capture publishes no partial string. Login and manual samples pair these rows with driver counts, Wi-Fi power and port observations. The tests cover same-second runs, rollback and malformed results.",
     "The optional macOS sampler counts the Dell HID service and multitouch clients. USB snapshots include aggregate routing and PCIe4 state.",
     "Both snapshot CRCs passed. Snapshot 5908 retained 981035 bytes, panic flag zero, final timestamp about 1775 s.",
@@ -734,6 +741,7 @@ procedure = [
     "For this owner test, build from pinned local sources on MM1. Validate the staged kit and simulated rollback on Windows. Allow only the verified external EFI menu update."
 ]
 findings = [
+    "The two capture modes were verified on 614faca. The embedded shell script now accepts lowmem rows alongside alloc32. The version marker and root installation paths are unchanged.",
     "The first d156e32 prelink needed 0x1dc9c0 bytes of native text and found 0x1db750 available. The two collector arrays now use the existing read-only data section mapping. The storage build embeds the script and plist verbatim. A clean device checkout contributes its full Git revision. A source export uses unversioned. A host cross-compile preserved both files byte for byte.",
     "The optional local macOS sampler identifies en0 below YogaEthernet by provider and child class, emitting a count without addresses. No radio firmware or user data is included in the USB-C payload.",
     "The optional user-session sampler now reports only named tap and secondary-click switches, distinguishing explicit off from unset or unavailable. The boot package changes no login or system preferences.",

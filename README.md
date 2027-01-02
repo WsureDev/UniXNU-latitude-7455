@@ -20,6 +20,43 @@ mouse and Wi-Fi remained unavailable.
 
 ### Wi-Fi diagnostics in macOS
 
+The Latitude booted [`614faca`](https://github.com/WsureDev/UniXNU-latitude-7455/commit/614facaf721861188924214a5cd5c337afeccda1).
+Snapshots 7062 and 7063 passed CRC checks. The automatic login sample
+and manual sample 30 seconds later both contained 28 valid WLAN rows.
+Both reported `wifi_ports=0`, `wifi_power=no_port`, no IO80211 controller
+or interface and only the YogaEthernet placeholder on en0. The owner
+could not enable Wi-Fi. The allocation failures from 6845 repeated.
+
+#### Next hardware test · bounded physical allocations
+
+The 128-page request with maximum page number `0xfffff` scanned only
+2, 1 and 1 pages. The linear scan stops when the physical page exceeds
+that maximum. This port stores adopted pages below the array in a radix
+tree. A separate single-page path had dropped the physical maximum when
+selecting `KMA_LOMEM`.
+
+The [board patch](patches/xnu/thena-lowmem.patch) preserves a single
+page's physical bound and extends XNU's contiguous allocator for requests
+wholly below the array. It searches only the loader's eligible ranges
+and checks the canonical page, managed bit and free queue under the
+existing locks. It takes a run only when every page is available and
+the normal free reserve is preserved. The same XNU collection, wiring
+and zeroing rules then apply. No physical base or pool size is configured.
+
+Boot and log in once. Compare both `alloc32` results with the matching
+`lowmem` rows. Success on a 4 KiB system requires one verified page for
+`page` and 128 for `mhi-sbl`, with the descriptor released in each case.
+The test does not enable bus mastering or submit the buffers to the radio.
+Device addressing, interrupts, firmware and a working network interface
+remain open. Keep the previous EFI available until this kernel boots.
+
+To test the allocator on a development host, run
+`python3 tests/test-thena-lowmem.py /path/to/patched-xnu` after applying
+the series. The harness compiles the affected functions with simulated
+queues and mappings. It performs no hardware access.
+
+#### Control-page baseline and data collection
+
 On [`0ff3fd2`](https://github.com/WsureDev/UniXNU-latitude-7455/commit/0ff3fd28b21f00a26365691b5cd720a9c663430f)
 the switch still had no effect. Two valid snapshots from the same run
 (6844 and 6845) show the first WCN7850 control-page read on this board.
@@ -31,9 +68,9 @@ already managed by XNU. A single-page allocation was out of range and
 released. A contiguous 512 KiB allocation failed. Firmware loading and
 device DMA have yet to start.
 
-The next build embeds a [collector](tools/thena-wifi-probe.sh) and an
-[Aqua login agent](tools/org.unixnu.thena.wifi-probe.plist). Verification
-on the Latitude is pending.
+The [collector](tools/thena-wifi-probe.sh) and
+[Aqua login agent](tools/org.unixnu.thena.wifi-probe.plist) are embedded
+in the kernel. Both installed successfully on the Latitude with `614faca`.
 
 1. Start the new external EFI and log in. Look in `~/Thena-WiFi-Logs/`
    for a `login` sample. Each file name includes the board commit, UTC
@@ -90,6 +127,7 @@ read the external boot log and keep all `Thena WLAN` rows together.
 | `mhi`, `bhi` | The mapped control page is read-only. Compare MHI version, state, BHI offset, execution environment and errors. No doorbell, serial number or radio register window selector is accessed. |
 | `dma32` | Compare the bootloader's outside and kept lists with the XNU adoption bitmap below 4 GiB. An unclaimed bit cannot establish that a page is safe to use. |
 | `alloc32` | XNU separately requests one page and a 512 KiB contiguous MHI boot segment, checks each full physical range and releases any allocation. Neither allocation is given to hardware. An `ok` result applies only to that particular request. |
+| `lowmem` | The first line shows the DRAM floor, first linear page and inclusive DMA32 ceiling as hexadecimal page numbers. A valid segment is checked page by page before release. Compare `pages` with `managed` (pmap), `radix` (managed below the array) and `mapped` (each virtual translation agrees with the descriptor). No allocated addresses are logged. |
 
 The temporary mapping follows the [Snapdragon W3 probe](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/e1ce8a02346cedc916cbd1c2065c2161aee63696/tools/stage1-kc/native-wifi/X1EWifiProbe.cpp)
 and the [Linux MHI register layout](https://github.com/torvalds/linux/blob/4282ca8931bb8199f569bb2bb46752b22b6b31f4/drivers/bus/mhi/common.h).

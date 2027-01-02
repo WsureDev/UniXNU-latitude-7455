@@ -160,6 +160,13 @@ class ProbeTest(unittest.TestCase):
                 self.assertIn(f"wifi_ports={n}\nwifi_power={state}\n", data)
                 self.assertNotIn("wifi_device=", data)
 
+    def test_lowmem_rows(self):
+        rows = ("Thena WLAN lowmem pmap_first=80000 array_first=890000 max=fffff\n"
+                "Thena WLAN lowmem purpose=page pages=1 managed=1 radix=1 mapped=1\n"
+                "Thena WLAN lowmem purpose=mhi-sbl pages=128 managed=128 radix=128 mapped=127\n")
+        self.wlan.write_text(rows + "Thena WLAN lowmem key=PRIVATE\n")
+        self.assertIn(rows + "wlan_boot_rows=3\nwlan_invalid_rows=1\n", self.sample())
+
     def test_unavailable_invalid_and_long_oid(self):
         self.wlan.write_text("")
         self.assertIn("wlan_boot_rows=unavailable", self.sample())

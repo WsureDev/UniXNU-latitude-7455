@@ -65,7 +65,7 @@ boot() {
     # not read the console, boot arguments or any other process's log.
     if rows=$(sysctl -n kern.thena_wlan 2>/dev/null) && [ -n "$rows" ]; then
         printf '%s\n' "$rows" | awk '
-          /^Thena WLAN ((pins|pcie4|fabric|parf|rp|atu|ep|mem|w3|mhi|bhi|dma32|alloc32) |(enumerated|stop|capture)=)[A-Za-z0-9_ :=.+-]+$/ &&
+          /^Thena WLAN ((pins|pcie4|fabric|parf|rp|atu|ep|mem|w3|mhi|bhi|dma32|alloc32|lowmem) |(enumerated|stop|capture)=)[A-Za-z0-9_ :=.+-]+$/ &&
             tolower($0) !~ / (ssid|bssid|ip|mac|password|key)=/ { print; count++; next }
           NF { invalid++ }
           END { print "wlan_boot_rows=" count+0; print "wlan_invalid_rows=" invalid+0 }'
